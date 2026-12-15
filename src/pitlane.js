@@ -1,6 +1,7 @@
 // The pit lane: its road, painted lines and team boxes, the garages, the walls either side and the cutting
 // that takes the exit under turn 1. Built along the same path the cars drive (race.json's pitLane).
 import * as THREE from 'three';
+import { DOOR, garageInteriors } from './garages.js';
 import { W, pbr, asphaltMaterial, canvasTexture, roofMaterial, applyFloodMask, LANE_HALF, BOX_DEPTH } from './world.js';
 
 const SHOULDER = 0.6, GARAGE_H = 4.6, ROOF_H = 11.6;
@@ -33,7 +34,7 @@ function upright(pts, offset, bottom, top, uOf = null, perMetre = 0.25) {
   return g;
 }
 
-// Garage fronts, one panel per team: two open doors with the lit garage behind, and the team's name above.
+// Garage fronts, one panel per team: the frames of two open doors and the team's name above.
 function garageTexture(boxes, colors, u0, u1, emissive) {
   const Wd = 8192, H = 256, c = document.createElement('canvas'); c.width = Wd; c.height = H; const g = c.getContext('2d');
   const px = Wd / (u1 - u0), X = (u) => (1 - (u - u0) / (u1 - u0)) * Wd, yOf = (m) => H - (m / GARAGE_H) * H;
@@ -42,13 +43,7 @@ function garageTexture(boxes, colors, u0, u1, emissive) {
   for (const b of boxes) {
     const col = colors[b.team] || '#888';
     for (const side of [-1, 1]) {
-      const x = X(b.u + side * 4.7) - 3.9 * px, w = 7.8 * px, top = yOf(3.5), gr = g.createLinearGradient(0, top, 0, H);
-      if (emissive) { gr.addColorStop(0, '#fff6e6'); gr.addColorStop(0.5, '#9a927f'); gr.addColorStop(1, '#3d3a34'); } else { gr.addColorStop(0, '#e9e6de'); gr.addColorStop(0.45, '#8f8b82'); gr.addColorStop(1, '#3b3a38'); }
-      g.fillStyle = gr; g.fillRect(x, top, w, H - top);
-      // Back wall of the garage in team colours, tool cabinets and a strip of ceiling lights.
-      g.globalAlpha = emissive ? 0.35 : 0.8; g.fillStyle = col; g.fillRect(x + w * 0.06, yOf(2.9), w * 0.88, (2.0 / GARAGE_H) * H); g.globalAlpha = 1;
-      g.fillStyle = emissive ? '#0c0c0c' : '#17181b'; for (let k = 0; k < 4; k++) g.fillRect(x + w * (0.1 + k * 0.22), yOf(1.25), w * 0.14, (1.25 / GARAGE_H) * H);
-      g.fillStyle = emissive ? '#ffffff' : '#fdfdf6'; g.fillRect(x + w * 0.05, top + 3, w * 0.9, 5);
+      const x = X(b.u + side * DOOR.offset) - DOOR.half * px, w = 2 * DOOR.half * px, top = yOf(DOOR.height);
       g.fillStyle = emissive ? '#000' : '#5d6066'; g.fillRect(x - 4, top, 4, H - top); g.fillRect(x + w, top, 4, H - top);
     }
     // Fascia above the doors.
@@ -100,7 +95,20 @@ export function buildPitLane(meta, tm, heightAt, flood, quality) {
   // Garages: open doors at lane level, two glazed floors of hospitality above, a roof that shades the boxes.
   const row = lane.filter((q) => q.box >= 0.98), u0 = row[0].u, u1 = row.at(-1).u, uOf = (q) => 1 - (q.u - u0) / (u1 - u0), face = (q) => -q.right - SHOULDER;
   const frontMat = new THREE.MeshStandardMaterial({ map: garageTexture(pl.boxes, teamColor, u0, u1, false), emissiveMap: garageTexture(pl.boxes, teamColor, u0, u1, true), emissive: 0xffffff, emissiveIntensity: 0.25, roughness: 0.7, side: THREE.DoubleSide });
-  const front = new THREE.Mesh(upright(row, face, (q) => q.z - 0.05, (q) => q.z + GARAGE_H, uOf), frontMat); front.receiveShadow = true; group.add(front);
+  // The wall is solid above the doors and between them; behind each pair of doors is the team's garage.
+  const nearest = (u) => row.reduce((m, p) => (Math.abs(p.u - u) < Math.abs(m.u - u) ? p : m)), edge = (u) => ({ ...pointAt(u), right: nearest(u).right });
+  const wall = (from, to, low, high) => {
+    const g = upright([edge(from), ...row.filter((q) => q.u > from + 0.05 && q.u < to - 0.05), edge(to)], face, (q) => q.z + low, (q) => q.z + high, uOf), a = g.attributes.uv;
+    for (let k = 0; k < a.count; k++) a.setY(k, (k % 2 ? high : Math.max(0, low)) / GARAGE_H);
+    const m = new THREE.Mesh(g, frontMat); m.receiveShadow = true; group.add(m);
+  };
+  wall(u0, u1, DOOR.height, GARAGE_H);
+  { let from = u0; for (const u of pl.boxes.flatMap((b) => [b.u - DOOR.offset, b.u + DOOR.offset]).sort((a, b) => a - b)) { if (u - DOOR.half > from + 0.1) wall(from, u - DOOR.half, -0.05, DOOR.height); from = Math.max(from, u + DOOR.half); } if (from < u1 - 0.1) wall(from, u1, -0.05, DOOR.height); }
+  const rooms = garageInteriors(pl.boxes.map((b) => {
+    const q = edge(b.u), o = at(q, face(q) - 0.04, q.z - 0.04), into = at(q, face(q) - 1.04, q.z - 0.04).sub(o).normalize(), up = new THREE.Vector3(0, 1, 0);
+    return { matrix: new THREE.Matrix4().makeBasis(up.clone().cross(into), up, into).setPosition(o), color: teamColor[b.team] || '#888' };
+  }));
+  group.add(rooms.mesh);
   const glass = canvasTexture(256, (c, s) => {
     c.fillStyle = '#b9bcc0'; c.fillRect(0, 0, s, s);
     for (let j = 0; j < 2; j++) for (let i = 0; i < 4; i++) { const g = c.createLinearGradient(0, j * s / 2, 0, (j + 1) * s / 2); g.addColorStop(0, '#5f7385'); g.addColorStop(1, '#2c3a47'); c.fillStyle = g; c.fillRect(i * s / 4 + 3, j * s / 2 + 12, s / 4 - 6, s / 2 - 34); }
@@ -159,5 +167,5 @@ export function buildPitLane(meta, tm, heightAt, flood, quality) {
 
   for (const mat of [road, apronMat, paint, concrete, shell, frontMat, upperMat, roofMat]) applyFloodMask(mat, flood, 0.5);
   const solids = [{ p: [...row.map((q) => sideXY(q, face(q))), ...[...row].reverse().map((q) => sideXY(q, back(q)))].flat(), bottom: -1e9, top: W(0, 0, Math.max(...row.map((q) => q.z)) + ROOF_H).y }];
-  return { group, solids, update(night) { frontMat.emissiveIntensity = 0.12 + 0.75 * night; upperMat.emissiveIntensity = 0.7 * night; } };
+  return { group, solids, update(night) { rooms.update(night); frontMat.emissiveIntensity = 0.12 + 0.75 * night; upperMat.emissiveIntensity = 0.7 * night; } };
 }

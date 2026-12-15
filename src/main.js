@@ -92,6 +92,11 @@ const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerW
 composer.addPass(new RenderPass(scene, camera));
 const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
 gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, scale: 1.2, samples: 16 });
+gtao.normalMaterial.side = THREE.DoubleSide; // or walls seen from their back face let the shading of what's behind them through
+{ // Fences, glass, painted marks and the sky must not count as solid for the contact shading.
+  const hide = gtao._overrideVisibility.bind(gtao);
+  gtao._overrideVisibility = () => { hide(); scene.traverse((o) => { const m = o.material?.[0] ?? o.material; if (o.isMesh && o.visible && (m.transparent || !m.depthWrite)) { o.visible = false; gtao._visibilityCache.push(o); } }); };
+}
 composer.addPass(gtao);
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.3, 0.45, 0.92);
 // A lamp mirrored in the paint is a pinpoint hundreds of times brighter than white, and its glow hid half the car.
