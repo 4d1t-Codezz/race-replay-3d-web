@@ -10,7 +10,7 @@ const REACH = 430; // metres: beyond this the car is lost among fences and board
 const HOLD = 3.5;  // seconds a trackside camera must be able to keep the car, or it is not worth cutting to
 
 // Height map of solids. Each is a footprint (data x, y pairs) filled from `bottom` to `top` (world height).
-export function buildSight(tm, solids, shell, heightAt) {
+export function buildSight(tm, solids, shell, heightAt, posts = []) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let i = 0; i < tm.n; i += 4) { x0 = Math.min(x0, tm.x[i]); x1 = Math.max(x1, tm.x[i]); y0 = Math.min(y0, tm.y[i]); y1 = Math.max(y1, tm.y[i]); }
   x0 -= 520; y0 -= 520; x1 += 520; y1 += 520;
@@ -69,17 +69,34 @@ export function buildSight(tm, solids, shell, heightAt) {
     return overGround(from, to) && clear(from.x, from.y, from.z, to.x, to.y + 0.8, to.z) && clear(from.x, from.y, from.z, to.x + sx, to.y + 0.8, to.z + sz) && clear(from.x, from.y, from.z, to.x - sx, to.y + 0.8, to.z - sz)
       && clear(from.x, from.y, from.z, to.x, to.y + 4, to.z) && clear(from.x, from.y, from.z, to.x + sx, to.y + 4, to.z + sz) && clear(from.x, from.y, from.z, to.x - sx, to.y + 4, to.z - sz);
   }
-  return { clear, canSee };
+  // What a camera can see through but would rather not: how many debris fences, lamp masts and palms
+  // stand across the view. Used to choose between cameras, never to rule one out.
+  function veil(from, to) {
+    const dx = to.x - from.x, dy = to.y + 0.6 - from.y, dz = to.z - from.z, len = Math.hypot(dx, dy, dz); let count = 0, last = -99;
+    for (let m = 4; m < len - 3; m += 1.5) {
+      const f = m / len, i = Math.floor((from.x + dx * f - x0) / CELL), j = Math.floor((-(from.z + dz * f) - y0) / CELL);
+      if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+      const b = boards[j * nx + i], h = from.y + dy * f;
+      if (b > -1e8 && h < b + 3.2 && h > b - 1.1 && m - last > 8) { count++; last = m; }
+    }
+    const l2 = dx * dx + dz * dz;
+    for (const p of posts) {
+      const f = ((p.x - from.x) * dx + (p.z - from.z) * dz) / l2; if (f < 0.02 || f > 0.97) continue;
+      if (Math.hypot(from.x + dx * f - p.x, from.z + dz * f - p.z) < p.r + 5 * f && from.y + dy * f < p.top) count += p.w;
+    }
+    return count;
+  }
+  return { clear, canSee, veil };
 }
 
 export function createDirector({ tm, race, cars, cams, sight }) {
   const L = tm.length, nS = Math.ceil(L / STEP), wrap = (s) => ((s % L) + L) % L;
   // What each camera can see of the track, every 10 m: planned once, so a shot can be chosen for how long it lasts.
   for (const c of cams) {
-    c.vis = new Uint8Array(nS);
-    for (let k = 0; k < nS; k++) { const p = tm.point(tm.stationIndex(k * STEP), 0); if (p.distanceTo(c.pos) < REACH && sight.canSee(c.pos, p)) c.vis[k] = 1; }
+    c.vis = new Uint8Array(nS); c.veil = new Uint8Array(nS);
+    for (let k = 0; k < nS; k++) { const p = tm.point(tm.stationIndex(k * STEP), 0); if (p.distanceTo(c.pos) < REACH && sight.canSee(c.pos, p)) { c.vis[k] = 1; c.veil[k] = Math.min(255, sight.veil(c.pos, p)); } }
   }
-  const st = { cam: -1, focus: 0, age: 0, told: 99, dir: new THREE.Vector3(1, 0, 0), yaw: 0, blocked: 0, heli: false, check: 0, pair: 0, fov: 20, high: 62, highTo: 62, back: 115, side: 45, last: new THREE.Vector3(), heliPos: new THREE.Vector3(), retry: 0, sway: Math.random() * 100 };
+  const st = { cam: -1, focus: 0, age: 0, told: 99, dir: new THREE.Vector3(1, 0, 0), yaw: 0, blocked: 0, heli: false, board: false, boardAge: 0, check: 0, pair: 0, fov: 20, high: 62, highTo: 62, back: 115, side: 45, last: new THREE.Vector3(), heliPos: new THREE.Vector3(), retry: 0, sway: Math.random() * 100 };
   const aim = new THREE.Vector3(), tmp = new THREE.Vector3(), at = new THREE.Vector3(), from = new THREE.Vector3();
   const running = (t) => race.order(t).filter((ci) => !race.retired(ci, t));
 
@@ -115,7 +132,9 @@ export function createDirector({ tm, race, cars, cams, sight }) {
       const ahead = wrap(c.s - s), d = c.pos.distanceTo(pos);
       if (d < 22 || d > REACH || !sight.canSee(c.pos, pos)) return;
       const time = holds(c, s, sp); if (time < HOLD) return;
-      const sc = Math.min(time, 8) - Math.abs(d - 110) * 0.014 - (ahead > L / 2 ? 2 : 0) - (k === st.cam ? 20 : 0);
+      // How cluttered the view is over the stretch this shot will cover.
+      let veil = 0; for (let j = 0; j < 4; j++) veil += c.veil[Math.floor(wrap(s + (j / 3) * Math.min(time, 6) * Math.max(sp, 12)) / STEP) % nS] / 2;
+      const sc = Math.min(time, 8) - Math.abs(d - 110) * 0.014 - (ahead > L / 2 ? 2 : 0) - Math.min(veil, 4) * 2.2 - (k === st.cam ? 20 : 0);
       if (sc > score) { score = sc; best = k; }
     });
     return best;
@@ -131,7 +150,7 @@ export function createDirector({ tm, race, cars, cams, sight }) {
       const pos = cars[st.focus].position;
       if ((st.check -= dt) <= 0) {
         st.check = 0.1;
-        if (st.heli) { if (st.retry <= 0 && st.age > 4.5) { st.retry = 1; cut = pickCam(st.focus, t) >= 0; } }
+        if (st.heli) { if (st.retry <= 0 && st.age > 4.5 && (!st.board || st.boardAge > 4)) { st.retry = 1; cut = pickCam(st.focus, t) >= 0; } }
         else {
           const c = cams[st.cam], d = c.pos.distanceTo(pos);
           st.blocked = sight.canSee(c.pos, pos) ? 0 : st.blocked + 0.1;
@@ -161,30 +180,44 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     aim.copy(car.position); if (partner && st.pair > 0.001) aim.lerp(partner.position, 0.5 * st.pair * Math.min(1, 30 / sep));
     aim.y += 0.7;
     let pos;
+    if (!st.heli) st.board = false;
     if (st.heli) {
+      if (st.snap) st.board = false;
+      st.boardAge += dt;
       // The helicopter: high, behind and to one side, drifting after the car rather than bolted to it.
       // It keeps pace with the car; only the side it sits on swings round slowly.
       let turn = car.rotation.y - st.yaw; while (turn > Math.PI) turn -= 2 * Math.PI; while (turn < -Math.PI) turn += 2 * Math.PI;
       st.yaw = st.snap ? car.rotation.y : st.yaw + turn * (1 - Math.exp(-dt / 2.5));
       // Low enough to see along the cars, and higher only where a roof would be in the way.
       if (st.snap || (st.climb = (st.climb ?? 0) - dt) <= 0) {
-        st.climb = 0.3; const p = car.position, v = car.userData.vel, best = { high: 190, back: st.back, side: st.side };
+        st.climb = 0.3; const p = car.position, v = car.userData.vel, best = { high: 0, back: st.back, side: st.side };
         // The bottom of the frame shows the ground between the car and the camera: that must be clear as well,
         // and still be clear a couple of seconds on.
-        const open = (h, back, side) => {
+        const open = (h, back, side, ahead = [0, 1.2, 2.4]) => {
           const ox = -Math.cos(st.yaw) * back + Math.sin(st.yaw) * side, oz = Math.sin(st.yaw) * back + Math.cos(st.yaw) * side, near = Math.min(0.3, 26 / Math.hypot(ox, oz));
-          return [0, 1.2, 2.4].every((s) => {
+          return ahead.every((s) => {
             at.copy(p); if (v) at.addScaledVector(v, s); from.set(at.x + ox, at.y + h, at.z + oz);
             return sight.canSee(from, at) && sight.canSee(from, at.set(at.x + ox * near, at.y, at.z + oz * near));
           });
         };
         const heights = [45, 62, 85, 110, 140, 165];
-        if (st.snap) { let found = false; for (const h of heights) { for (const [back, side] of [[115, 45], [115, -45], [-115, 45], [-115, -45], [30, 60], [30, -60]]) if (open(h, back, side)) { Object.assign(best, { high: h, back, side }); found = true; break; } if (found) break; } st.back = best.back; st.side = best.side; } else best.high = heights.find((h) => open(h, st.back, st.side)) ?? 190;
+        const search = () => { for (const h of heights) for (const [back, side] of [[115, 45], [115, -45], [-115, 45], [-115, -45], [30, 60], [30, -60]]) if (open(h, back, side, [0, 1.2, 2.4, 3.6, 4.8])) { Object.assign(best, { high: h, back, side }); return; } };
+        if (st.snap) search();
+        else if (st.board) { if (st.boardAge > 8) { st.yaw = car.rotation.y; search(); if (best.high) { st.board = false; st.snap = true; st.age = 0; st.retry = 4; } } }
+        else best.high = heights.find((h) => open(h, st.back, st.side)) ?? 0;
+        // Nothing to be seen from the air (the track runs under the hotel): ride on the car, as the broadcast does.
+        if (best.high) { st.back = best.back; st.side = best.side; } else if (!st.board && (st.snap || st.age > 3)) { st.board = true; st.boardAge = 0; st.age = 0; }
+        if (!best.high) best.high = st.highTo || 85;
         st.highTo = best.high;
       }
       st.high = st.snap ? st.highTo : st.high + (st.highTo - st.high) * (1 - Math.exp(-dt / 1.2));
       pos = st.heliPos.set(car.position.x - Math.cos(st.yaw) * st.back + Math.sin(st.yaw) * st.side, car.position.y + st.high, car.position.z + Math.sin(st.yaw) * st.back + Math.cos(st.yaw) * st.side);
     } else pos = cams[st.cam].pos;
+    if (st.board) {
+      camera.position.copy(car.localToWorld(tmp.set(-0.05, 1.22, 0))); camera.up.set(0, 1, 0); camera.lookAt(aim.copy(car.localToWorld(tmp.set(30, 0.6, 0))));
+      if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
+      st.snap = false; return aim;
+    }
     const dist = pos.distanceTo(aim), frame = st.heli ? 14 + st.pair * 4 : 8.5 + st.pair * Math.min(sep, 30) * 0.4;
     const fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(frame / dist)), 2.5, 46);
     st.fov = st.snap ? fov : st.fov + (fov - st.fov) * (1 - Math.exp(-dt / 0.35));
@@ -201,5 +234,5 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     if (Math.abs(camera.fov - st.fov) > 0.005) { camera.fov = st.fov; camera.updateProjectionMatrix(); }
     return aim;
   }
-  return { update, get focus() { return st.focus; }, get shot() { return { cam: st.cam, heli: st.heli, age: st.age, focus: st.focus }; }, cut() { st.cam = -1; st.heli = false; } };
+  return { update, get focus() { return st.focus; }, get shot() { return { cam: st.cam, heli: st.heli, board: st.board, age: st.age, focus: st.focus }; }, cut() { st.cam = -1; st.heli = false; } };
 }

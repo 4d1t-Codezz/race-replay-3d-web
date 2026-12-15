@@ -1,7 +1,7 @@
 {
   "name": "race-replay-3d",
   "productName": "Race Replay 3D",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Watch a real F1 race in 3D from any grandstand seat.",
   "private": true,
   "type": "module",

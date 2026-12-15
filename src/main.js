@@ -128,12 +128,17 @@ const contactShadow = (() => {
   const geo = new THREE.PlaneGeometry(2.4, 5.8); geo.rotateX(-Math.PI / 2); geo.rotateY(Math.PI / 2); geo.translate(0.3, 0.02, 0);
   return { geo, mat: new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }) };
 })();
+// Black and navy cars show up under floodlights only by what they mirror, so the cars reflect the ring of
+// lamps more strongly than the rest of the scene does.
+const carPaint = new Set();
+const collectCarPaint = () => { carPaint.clear(); for (const c of cars) c.traverse((o) => { if (o.isMesh && o.material.isMeshStandardMaterial) carPaint.add(o.material); }); };
+const CAR_NIGHT_REFLECTION = 0.95;
 const addContactShadow = (car) => car.add(new THREE.Mesh(contactShadow.geo, contactShadow.mat));
 const cars = race.drivers.map((d) => { const c = makeStandInCar(d); addContactShadow(c); scene.add(c); return c; });
 const lastHeading = cars.map(() => 0);
 // The real 2026 models stream in after the first frame; stand-ins show until they arrive.
 loadCarModels(BASE, [...new Set(race.drivers.map((d) => d.team))])
-  .then((templates) => { race.drivers.forEach((d, ci) => { if (fitCar(cars[ci], d, templates)) addContactShadow(cars[ci]); }); warm(cars); })
+  .then((templates) => { race.drivers.forEach((d, ci) => { if (fitCar(cars[ci], d, templates)) addContactShadow(cars[ci]); }); collectCarPaint(); warm(cars); })
   .catch((e) => console.error('car models failed to load', e));
 // Realistic scanned people for the rows around your seat.
 let people = [], nearFans = null;
@@ -245,6 +250,7 @@ function updateSky(t) {
   renderer.toneMappingExposure = 0.92 + 0.06 * day + 0.04 * night;
   const env = night > 0.5 ? envMaps.night : envMaps.dusk, su = skyDome.material.uniforms;
   if (env && scene.environment !== env) scene.environment = env;
+  for (const mat of carPaint) { mat.envMap = night > 0.5 ? envMaps.night : null; mat.envMapIntensity = CAR_NIGHT_REFLECTION; }
   // Turn the photographed sky so that its sun stands where the light comes from.
   const az = Math.atan2(dir.z, dir.x) / (2 * Math.PI) + 0.5; su.uTurn.value = su.uSun.value - az; scene.environmentRotation.y = night > 0.5 ? 0 : su.uTurn.value * 2 * Math.PI;
   const glow = THREE.MathUtils.clamp((elev + 11) / 16, 0, 1); su.uDusk.value = 0.95 * glow * glow; su.uTint.value.setRGB(1, 0.94 + 0.06 * day, 0.9 + 0.1 * day); su.uNight.value = 1 - glow;
@@ -325,7 +331,8 @@ for (let s0 = 0; s0 < tm.length; s0 += 90) for (const out of [1, -1]) { // both 
     if (!underBuilding(pos.x, -pos.z) && !insideStand(pos) && clearOfClutter(pos) && !underHotelShell(pos) && clearOfOtherTrack(pos, tm.cum[i])) { tvCams.push({ s: (s + tm.length) % tm.length, pos }); break; }
   }
 }
-scenery.clearPalms(tvCams.map((c) => c.pos), 26); // the broadcaster has its sight lines cut back
+const PALM_CLEARANCE = 36;
+scenery.clearPalms(tvCams.map((c) => c.pos), PALM_CLEARANCE); // the broadcaster has its sight lines cut back
 // Everything solid a camera cannot see through: buildings, the garages, the grandstands.
 const corner = new THREE.Vector3();
 const solids = [
@@ -338,7 +345,10 @@ const solids = [
     return { p, bottom: -1e9, top };
   }),
 ];
-const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt);
+const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt, [
+  ...world.poles.map((p) => ({ x: p.x, z: p.z, r: 1, w: 1, top: terrain.heightAt(p.x, -p.z) + 30 })),
+  ...scenery.palms.filter((p) => !tvCams.some((c) => Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < PALM_CLEARANCE)).map((p) => ({ x: p.x, z: p.z, r: 3, w: 2, top: p.y + 12 })),
+]);
 const director = createDirector({ tm, race, cars, cams: tvCams, sight });
 const chase = { ci: -1, yaw: 0, fov: 55 };
 const sparks = makeSparks(race, tm); scene.add(sparks.mesh);
