@@ -1,0 +1,47 @@
+:root { --ink: #f3f5f8; --mute: #9aa3b2; --panel: rgba(10, 13, 20, 0.78); --line: rgba(255, 255, 255, 0.12); --hot: #ff3b30; --accent: #3fa9ff; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #05070b; color: var(--ink); font: 14px/1.4 -apple-system, system-ui, 'Segoe UI', sans-serif; }
+#app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.hidden { display: none !important; }
+button, select { font: inherit; color: var(--ink); background: rgba(255,255,255,0.08); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button:hover, select:hover { background: rgba(255,255,255,0.16); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #031222; font-weight: 600; }
+button.hot { border-color: rgba(255,59,48,0.6); }
+.brand { font-weight: 300; letter-spacing: 0.32em; font-size: 28px; }
+.brand b { font-weight: 800; color: var(--hot); }
+.brand.small { font-size: 13px; }
+.sub { color: var(--mute); }
+.hint { color: var(--mute); font-size: 13px; }
+.kicker { text-transform: uppercase; letter-spacing: 0.14em; font-size: 11px; color: var(--accent); }
+
+.screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: radial-gradient(circle at 50% 40%, #131a26, #05070b); z-index: 20; }
+.screen.dim { background: rgba(3, 5, 9, 0.55); backdrop-filter: blur(2px); }
+.bar { width: 320px; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--hot); transition: width 0.2s; }
+
+#picker header { position: fixed; top: 22px; left: 28px; z-index: 5; text-shadow: 0 1px 8px #000; }
+#picker .title { font-size: 30px; font-weight: 700; margin: 6px 0 2px; }
+#standTags { position: fixed; inset: 0; pointer-events: none; z-index: 4; }
+.tag { position: absolute; transform: translate(-50%, -100%); pointer-events: auto; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 6px 10px; white-space: nowrap; cursor: pointer; backdrop-filter: blur(6px); }
+.tag b { display: block; font-size: 13px; }
+.tag span { color: var(--mute); font-size: 11px; }
+.tag:hover, .tag.on { background: rgba(30, 40, 60, 0.95); }
+.tag::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 2px; height: 7px; background: var(--c); }
+
+#standPanel { position: fixed; top: 20px; left: 20px; z-index: 6; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; max-width: 340px; backdrop-filter: blur(8px); }
+.card h2 { margin: 4px 0 6px; font-size: 22px; }
+.card p { margin: 0 0 8px; color: #cfd5df; }
+.card.wide { max-width: 640px; }
+.seatline { font-size: 16px; font-weight: 600; margin: 6px 0 10px; }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.choices button { text-align: left; padding: 14px; font-weight: 600; font-size: 16px; }
+.choices button span { display: block; font-weight: 400; font-size: 12px; color: var(--mute); margin-top: 3px; }
+
+#controls { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(8px); transition: opacity 0.35s; width: min(1180px, calc(100vw - 24px)); }
+#controls.idle { opacity: 0; pointer-events: none; }
+#timeline { flex: 1; accent-color: var(--hot); }
+#lapLabel { font-variant-numeric: tabular-nums; min-width: 82px; text-align: center; color: var(--mute); }
+#toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); padding: 8px 14px; border-radius: 10px; z-index: 30; }
+.credits { position: fixed; left: 28px; bottom: 16px; z-index: 5; font-size: 11px; color: var(--mute); text-shadow: 0 1px 4px #000; }
+.credits a { color: #cfd5df; }

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data-raw/
+media-raw/
+.DS_Store
+
+# Poly Haven texture sources (CC0) live in public/tex; raw downloads stay out of git
+release/
+.site-password
+.wrangler/

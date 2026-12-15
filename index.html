@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Race Replay 3D</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="loading" class="screen">
+    <div class="brand">RACE REPLAY <b>3D</b></div>
+    <div class="sub">2026 Abu Dhabi Grand Prix · Yas Marina</div>
+    <div class="bar"><i id="loadbar"></i></div>
+    <div class="hint" id="loadtext">Loading the race…</div>
+  </div>
+
+  <!-- Step 1: whole track from above -->
+  <div id="picker" class="hidden">
+    <header>
+      <div class="brand small">RACE REPLAY <b>3D</b></div>
+      <div class="title">Choose your grandstand</div>
+      <div class="sub">2026 Abu Dhabi Grand Prix · 58 laps · Verstappen passes Piastri at Turn 9 on lap 57</div>
+    </header>
+    <div id="standTags"></div>
+    <footer class="credits">2026 car models by <a href="https://sketchfab.com/Tyler_Dave" target="_blank" rel="noopener">Tyler_Dave</a> (CC BY 4.0, Sketchfab) · Textures and skies: <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0) · Timing and position data: <a href="https://openf1.org" target="_blank" rel="noopener">OpenF1</a> · People: RenderPeople (CC BY 4.0) · Imagery: Esri, Maxar · Map data © OpenStreetMap</footer>
+  </div>
+
+  <!-- Step 2: looking at one stand, pick a section and seat -->
+  <div id="standPanel" class="hidden">
+    <button class="back" id="backToMap">← All grandstands</button>
+    <div class="card">
+      <div class="kicker" id="spKicker"></div>
+      <h2 id="spName"></h2>
+      <p id="spBlurb"></p>
+      <p class="hint" id="spHint">Click anywhere in the stand to pick a section, row and seat.</p>
+      <div id="seatPick" class="hidden">
+        <div class="seatline" id="seatLabel"></div>
+        <button class="primary" id="sitHere">Sit here</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Step 3: where in the race to start -->
+  <div id="startChooser" class="hidden screen dim">
+    <div class="card wide">
+      <div class="kicker" id="scSeat"></div>
+      <h2>Where should the race be?</h2>
+      <div class="choices">
+        <button data-start="lights">Lights out<span>Formation lap, then the start</span></button>
+        <button data-start="lap55">Lead-up<span>Lap 55, Verstappen hunting Piastri</span></button>
+        <button data-start="pass" class="hot">The pass<span>Lap 57, 20 s before Turn 9</span></button>
+        <button data-start="final">Final lap<span>Lap 58 to the flag</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls: only appear when the mouse moves -->
+  <div id="controls" class="hidden">
+    <button id="playBtn" title="Play/pause (space)">❚❚</button>
+    <select id="speedSel" title="Speed">
+      <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option>
+      <option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option>
+    </select>
+    <span id="lapLabel">Lap –</span>
+    <input id="timeline" type="range" min="0" max="1000" step="0.1" value="0" />
+    <button id="jumpPass" class="hot">Jump to the pass</button>
+    <select id="camSel" title="Camera (C)">
+      <option value="seat">My seat</option><option value="tv">TV director</option><option value="free">Free fly</option>
+      <option value="onboard">Onboard</option><option value="tcam">T-cam</option><option value="chase">Chase</option>
+    </select>
+    <select id="carSel" title="Car to follow"></select>
+    <button id="seatsBtn">Seats</button>
+    <button id="muteBtn" title="Sound (M)">Sound on</button>
+    <button id="fansBtn" title="Fans in the stands (reloads)"></button>
+    <button id="qualityBtn" title="Realistic / Performance"></button>
+  </div>
+  <div id="toast" class="hidden"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
