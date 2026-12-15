@@ -123,7 +123,7 @@ function buildingsGeometry(list, heightAt, world) {
     for (let i = 0; i < pts.length; i++) {
       const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length], len = Math.hypot(bx - ax, by - ay);
       const A = W(ax, ay, y0), B = W(bx, by, y0), C = W(bx, by, y1), D = W(ax, ay, y1);
-      const u0 = run / WINDOW_W / CELLS, u1 = (run + len) / WINDOW_W / CELLS, v0 = b.b / FLOOR_H / CELLS, v1 = top / FLOOR_H / CELLS;
+      const u0 = run / WINDOW_W / CELLS, u1 = (run + len) / WINDOW_W / CELLS, v0 = (y0 - low) / FLOOR_H / CELLS, v1 = top / FLOOR_H / CELLS;
       for (const [p, u, v] of [[A, u0, v0], [B, u1, v0], [C, u1, v1], [A, u0, v0], [C, u1, v1], [D, u0, v1]]) { wp.push(p.x, p.y, p.z); wu.push(u, v); wc.push(col.r, col.g, col.b); }
       run += len;
     }
@@ -144,6 +144,43 @@ function buildingsGeometry(list, heightAt, world) {
     roofGeo[k] = g;
   }
   return { walls, roofs: roofGeo };
+}
+
+// The relief that makes a wall a building: floor slabs standing proud of the windows, a parapet round the roof,
+// and plant up on it. Floors only near the circuit; beyond that the painted windows are all that shows.
+function buildingRelief(list, heightAt, tm, flood) {
+  const pos = [], colr = [], tone = new THREE.Color(), units = [], group = new THREE.Group();
+  const quad = (a, b, c, d) => { for (const q of [a, b, c, a, c, d]) { pos.push(q.x, q.y, q.z); colr.push(tone.r, tone.g, tone.b); } };
+  for (const b of list) {
+    let pts = []; for (let i = 0; i < b.p.length; i += 2) { const q = [b.p[i], b.p[i + 1]], o = pts[pts.length - 1]; if (!o || Math.hypot(q[0] - o[0], q[1] - o[1]) > 0.4) pts.push(q); }
+    if (pts.length > 3 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 0.4) pts.pop();
+    const n = pts.length; if (n < 3) continue;
+    let area = 0; for (let i = 0; i < n; i++) { const j = (i + 1) % n; area += (pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1]) / 2; } if (area < 0) pts.reverse(); area = Math.abs(area);
+    let near = 1e9; for (let i = 0; i < tm.n; i += 6) for (const [x, y] of pts) near = Math.min(near, Math.hypot(tm.x[i] - x, tm.y[i] - y));
+    if (near > 700 || area < 30) continue;
+    const low = Math.min(...pts.map(([x, y]) => heightAt(x, y))), top = Math.max(b.h, b.b + 4), hash = Math.abs(Math.round(b.p[0] * 7 + b.p[1] * 3)), glass = (top > 25 ? (hash % 4 ? 0 : 2) : hash % 3) === 0;
+    // The outline moved out by d, corners mitred.
+    const edge = pts.map((q, i) => { const w = pts[(i + 1) % n], l = Math.hypot(w[0] - q[0], w[1] - q[1]) || 1; return [(w[1] - q[1]) / l, -(w[0] - q[0]) / l]; });
+    const out = (d) => pts.map((q, i) => { const a = edge[(i + n - 1) % n], c = edge[i], mx = a[0] + c[0], my = a[1] + c[1], k = d / Math.max(0.35, (mx * mx + my * my) / 2); return [q[0] + mx * k, q[1] + my * k]; });
+    const band = (outer, inner, y0, y1) => { for (let i = 0; i < n; i++) { const j = (i + 1) % n, A = (o, k, y) => W(o[k][0], o[k][1], y); quad(A(outer, i, y0), A(outer, j, y0), A(outer, j, y1), A(outer, i, y1)); quad(A(outer, i, y1), A(outer, j, y1), A(inner, j, y1), A(inner, i, y1)); quad(A(inner, i, y0), A(inner, j, y0), A(outer, j, y0), A(outer, i, y0)); } };
+    tone.set(PALETTE[hash % PALETTE.length]); if (glass) tone.lerp(new THREE.Color(0x8c9196), 0.65);
+    if (near < 260) { const rim = out(glass ? 0.16 : 0.42); for (let k = Math.max(1, Math.ceil((b.b + 0.5) / FLOOR_H)); k * FLOOR_H < top - 1.2; k++) band(rim, pts, low + k * FLOOR_H - 0.2, low + k * FLOOR_H + 0.14); }
+    const y1 = low + top, rim = out(glass ? 0.2 : 0.5), back = out(-0.3); band(rim, pts, y1 - 0.35, y1 + 0.1);
+    band(out(0.04), back, y1 + 0.05, y1 + 1); for (let i = 0; i < n; i++) { const j = (i + 1) % n; quad(W(...back[j], y1), W(...back[i], y1), W(...back[i], y1 + 1), W(...back[j], y1 + 1)); }
+    if (near > 450 || area < 140) continue;
+    const within = (x, y) => { let c = false; for (let i = 0, j = n - 1; i < n; j = i++) if ((pts[i][1] > y) !== (pts[j][1] > y) && x < ((pts[j][0] - pts[i][0]) * (y - pts[i][1])) / (pts[j][1] - pts[i][1]) + pts[i][0]) c = !c; return c; };
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), yy0 = Math.min(...ys), yy1 = Math.max(...ys), turn = Math.atan2(pts[1][1] - pts[0][1], pts[1][0] - pts[0][0]);
+    for (let k = 0, want = Math.min(14, Math.ceil(area / 220)); k < want * 3 && want; k++) {
+      const x = rand(x0, x1), y = rand(yy0, yy1), w = rand(1.6, 4.2), d = rand(1.4, 2.6), h = rand(0.9, 2.1); if (![[-3, -3], [3, -3], [3, 3], [-3, 3]].every(([a, c]) => within(x + a, y + c))) continue;
+      units.push(new THREE.Matrix4().compose(W(x, y, y1 + h / 2), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), turn), new THREE.Vector3(w, h, d))); want--;
+    }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3)); g.computeVertexNormals();
+  const trim = new THREE.Mesh(g, applyFloodMask(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), flood, 0.3)); trim.castShadow = trim.receiveShadow = true;
+  const louvre = canvasTexture(128, (c, q) => { c.fillStyle = '#b4b6b5'; c.fillRect(0, 0, q, q); for (let y = 14; y < q - 12; y += 9) { c.fillStyle = '#6d7071'; c.fillRect(10, y, q - 20, 4); c.fillStyle = '#d0d2d1'; c.fillRect(10, y + 4, q - 20, 2); } });
+  const plant = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), applyFloodMask(new THREE.MeshStandardMaterial({ map: louvre, roughness: 0.6, metalness: 0.3 }), flood, 0.3), units.length);
+  units.forEach((m, k) => plant.setMatrixAt(k, m)); plant.castShadow = plant.receiveShadow = true;
+  group.add(trim, plant); return group;
 }
 
 // Date palms: a ringed trunk, and some forty fronds in tiers from upright new growth to a drooping skirt of dead ones.
@@ -201,6 +238,7 @@ export function buildScenery(meta, tm, world, stands, flood, terrain) {
   // Real buildings.
   const { walls, roofs } = buildingsGeometry(buildings.filter((b) => !isCanopy(b)), heightAt, world);
   const sails = canopies(buildings.filter(isCanopy), heightAt, tm, flood); group.add(sails);
+  const relief = buildingRelief(buildings.filter((b) => !isCanopy(b)), heightAt, tm, flood); group.add(relief);
   const wallMats = FACADES.map((style) => new THREE.MeshStandardMaterial({ vertexColors: true, ...facadeTextures(style), emissive: 0xffffff, emissiveIntensity: 0, roughness: 1, metalness: 1 }));
   const wallMeshes = walls.map((g, k) => { const mesh = new THREE.Mesh(g, wallMats[k]); mesh.castShadow = mesh.receiveShadow = true; group.add(mesh); return mesh; });
   const roofMats = [], roofMeshes = [];
