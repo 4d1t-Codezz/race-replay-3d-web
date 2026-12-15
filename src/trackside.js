@@ -194,6 +194,16 @@ export function buildTrackside(tm, meta, quality) {
   // ---- Barriers: boards on concrete blocks, with the debris fence behind ----
   const boardMat = std({ map: boardTexture(), roughness: 0.5 });
   const concrete = std({ color: 0x9b958a, roughness: 0.95, side: THREE.DoubleSide });
+  // The barrier is cast blocks 4 m long (four to a picture, so stains don't repeat on every one): a dark joint, lifting slots, and dirt washed down from the top.
+  const blockTex = canvasTexture(1024, (c, s) => {
+    c.fillStyle = '#d6d2c9'; c.fillRect(0, 0, s, s);
+    for (let k = 0; k < 9000; k++) { const v = Math.random() < 0.5 ? 60 : 250; c.fillStyle = `rgba(${v},${v - 6},${v - 14},${Math.random() * 0.09})`; const r = 1 + Math.random() * 7; c.fillRect(Math.random() * s, Math.random() * s, r * 2, r); }
+    for (let k = 0; k < 4; k++) { c.fillStyle = `rgba(${k % 2 ? '255,250,240' : '50,44,36'},${0.05 + k * 0.03})`; c.fillRect(0, (k * s) / 4, s, s / 4); }
+    for (let k = 0; k < 90; k++) { c.fillStyle = `rgba(62,52,40,${0.02 + Math.random() * 0.07})`; c.fillRect(s * 0.3, Math.random() * s, s * (0.1 + Math.random() * 0.6), 1 + Math.random() * 6); }
+    const gr = c.createLinearGradient(s * 0.75, 0, s, 0); gr.addColorStop(0, 'rgba(70,56,40,0)'); gr.addColorStop(1, 'rgba(70,56,40,0.55)'); c.fillStyle = gr; c.fillRect(s * 0.75, 0, s * 0.25, s);
+    c.fillStyle = 'rgba(22,20,18,0.9)'; for (let b = 0; b < 4; b++) { c.fillRect(0, (b * s) / 4, s, 3); for (const y of [0.27, 0.73]) c.fillRect(s * 0.86, (s / 4) * (b + y - 0.035), s * 0.14, (s / 4) * 0.07); }
+  });
+  const blockMat = std({ map: blockTex, color: 0xb4ada0, roughness: 0.95, side: THREE.DoubleSide });
   const fenceTex = canvasTexture(256, (c, s) => { c.clearRect(0, 0, s, s); c.strokeStyle = 'rgba(150,154,158,0.7)'; c.lineWidth = 2; const q = s / 8; for (let a = 0; a <= 8; a++) { c.beginPath(); c.moveTo(a * q, 0); c.lineTo(a * q, s); c.moveTo(0, a * q); c.lineTo(s, a * q); c.stroke(); } c.strokeStyle = 'rgba(165,168,172,0.95)'; c.lineWidth = 5; c.beginPath(); c.moveTo(0, 2); c.lineTo(s, 2); c.stroke(); });
   const fenceMat = new THREE.MeshStandardMaterial({ map: fenceTex, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide, metalness: 0.3, roughness: 0.6 });
   const steel = std({ color: 0x85888c, metalness: 0.5, roughness: 0.55 }), posts = [], stretches = { left: [], right: [] };
@@ -204,7 +214,7 @@ export function buildTrackside(tm, meta, quality) {
     else { let run = []; for (let k = 1; k <= n; k++) { const i = (first + k) % n; if (shut(i)) { if (run.length > 4) stretches[name].push(run); run = []; } else run.push(i); } if (run.length > 4) stretches[name].push(run); }
     for (const st of stretches[name]) {
       add(boards(tm, st, side, edge), boardMat);
-      add(follow(tm, st, side, (i) => [[ro[i], 1.08], [ro[i] + 0.45, 1.08], [ro[i] + 0.5, -0.15]], [0, 0.3, 1]), concrete);
+      add(follow(tm, st, side, (i) => [[ro[i], 1.08], [ro[i] + 0.45, 1.08], [ro[i] + 0.5, -0.15]], [0, 0.3, 1], 1 / 16), blockMat);
       if (quality === 'low') continue;
       add(follow(tm, st, side, (i) => [[ro[i] + 0.3, 1.08], [ro[i] + 0.3, 3.6], [ro[i] - 0.25, 4.3]], [0, 2.1, 2.8], 1), fenceMat).receiveShadow = false;
       for (let k = 0; k < st.length - 1; k += 2) posts.push([st[k], side]);

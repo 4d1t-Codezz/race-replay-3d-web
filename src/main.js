@@ -109,7 +109,7 @@ const terrain = buildTerrain(tm, worldGeo, world.flood, BASE, applyFloodMask);
 scene.add(terrain.group);
 const pitLane = buildPitLane(meta, tm, terrain.heightAt, world.flood, quality);
 scene.add(pitLane.group);
-const standsBuilt = buildStands(tm, STANDS, quality, meta.track.sLine, worldGeo.grandstands, fansOn);
+const standsBuilt = buildStands(tm, STANDS, quality, meta.track.sLine, worldGeo.grandstands, fansOn, { heightAt: terrain.heightAt, flood: world.flood });
 scene.add(standsBuilt.group);
 const stands = standsBuilt.stands;
 const scenery = buildScenery(meta, tm, worldGeo, stands, world.flood, terrain);

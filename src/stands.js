@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeCrowd } from './crowd.js';
-import { W, roofMaterial } from './world.js';
+import { W, roofMaterial, pbr, applyFloodMask } from './world.js';
+import { forecourt, forecourtMaterials, seatShell } from './forecourt.js';
 
 const ROW_DEPTH = 0.9, ROW_RISE = 0.5, SEAT_W = 0.55, SEATED_EYE = 1.24, // seat 0.44 m + seated eye 0.8 m
   MAX_DEPTH = 40, FENCE_GAP = 2.5, MAX_SETBACK = 25;
@@ -100,7 +101,8 @@ function clearSpan(tm, matrix, len, rows) {
   return { from, to };
 }
 
-export function buildStands(tm, specs, quality, sLine, footprints = [], fans = true) {
+export function buildStands(tm, specs, quality, sLine, footprints = [], fans = true, ground = null) {
+  const paving = ground && forecourtMaterials(ground.flood);
   const group = new THREE.Group();
   const stands = [];
   const crowdTime = { value: 0 };
@@ -108,8 +110,10 @@ export function buildStands(tm, specs, quality, sLine, footprints = [], fans = t
   for (const spec of specs) {
     const { matrix, trackPoint, len, rows } = placeStand(tm, spec, sLine, footprints);
     const g = new THREE.Group(); g.applyMatrix4(matrix); group.add(g);
-    const concrete = new THREE.MeshStandardMaterial({ color: 0x9a9da3, roughness: 0.9 });
+    const concrete = pbr('concrete_wall_008', [0.35, 0.35], { color: 0x74767a, roughness: 0.92 }); concrete.map = null; // the scan is tan
+    if (ground) applyFloodMask(concrete, ground.flood, 0.5);
     const tiers = new THREE.Mesh(staircase(rows, len), concrete); tiers.castShadow = tiers.receiveShadow = true; g.add(tiers);
+    if (ground) g.add(forecourt(tm, matrix, len, ROW_RISE, ground.heightAt, paving));
     const roofH = rows * ROW_RISE + 4.5;
     // A roof's underside is in its own shade: drawn white it reads as a bright wedge from the seats.
     const roofTop = roofMaterial(0xa9abad, [Math.max(1, Math.round(len / 18)), 1]); // pale, but drawn white it burns out at dusk
@@ -134,9 +138,9 @@ export function buildStands(tm, specs, quality, sLine, footprints = [], fans = t
     // Moulded bucket seats (base + backrest), then one spectator on most of them.
     const seatBase = new THREE.BoxGeometry(SEAT_W * 0.82, 0.08, 0.42); seatBase.translate(0, 0.4, 0);
     const seatBack = new THREE.BoxGeometry(SEAT_W * 0.82, 0.42, 0.06); seatBack.rotateX(-0.12); seatBack.translate(0, 0.62, 0.2);
-    const seatLeg = new THREE.BoxGeometry(0.06, 0.4, 0.3); seatLeg.translate(0, 0.2, 0);
-    const seatGeo = mergeGeometries([seatBase, seatBack, seatLeg]);
-    const seatFar = mergeGeometries([seatBase, seatBack]), seatMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.55 }), blocks = new Map();
+    const seatGeo = seatShell(SEAT_W * 0.84);
+    const seatFar = mergeGeometries([seatBase, seatBack]), seatMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.55, side: THREE.DoubleSide }), blocks = new Map();
+    if (ground) applyFloodMask(seatMat, ground.flood, 0.6);
     const m = new THREE.Matrix4(), seatToCrowd = new Int32Array(rows * perRow).fill(-1), people = [];
     for (let r = 0; r < rows; r++) for (let sIdx = 0; sIdx < perRow; sIdx++) {
       const x = -len / 2 + (sIdx + 0.5) * SEAT_W, y = (r + 1) * ROW_RISE, z = r * ROW_DEPTH + ROW_DEPTH * 0.55;
@@ -145,7 +149,7 @@ export function buildStands(tm, specs, quality, sLine, footprints = [], fans = t
       blocks.get(block).push(new THREE.Matrix4().makeTranslation(x, y, z)); // backrest away from the track
       if (Math.random() < occupancy) {
         seatToCrowd[r * perRow + sIdx] = people.length;
-        people.push(new THREE.Matrix4().makeRotationY(Math.PI + (Math.random() - 0.5) * 0.25).setPosition(x, y + 0.44, z + 0.06)); // back against the backrest, heels clear of the row in front
+        people.push(new THREE.Matrix4().makeRotationY(Math.PI + (Math.random() - 0.5) * 0.25).setPosition(x, y + 0.44, z + 0.03)); // back against the backrest, heels clear of the row in front
       }
     }
     const crowd = makeCrowd(people, crowdTime);
