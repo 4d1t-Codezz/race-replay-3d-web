@@ -113,7 +113,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
   const uniforms = {
     tNear: { value: null }, tFar: { value: null }, tWaterNear: { value: blank }, tWaterFar: { value: blank }, tCut: { value: cutMask(tm, hf) }, tGrain: { value: null },
     uNearM: { value: new THREE.Matrix3() }, uNearO: { value: new THREE.Vector2() }, uFarM: { value: new THREE.Matrix3() }, uFarO: { value: new THREE.Vector2() },
-    uCutBox: { value: new THREE.Vector4(hf.x0, hf.y0, 1 / (hf.x1 - hf.x0), 1 / (hf.y1 - hf.y0)) }, uTime: { value: 0 }, uDark: { value: 0 },
+    uCutBox: { value: new THREE.Vector4(hf.x0, hf.y0, 1 / (hf.x1 - hf.x0), 1 / (hf.y1 - hf.y0)) }, uTime: { value: 0 }, uDark: { value: 0 }, uBase: { value: hf.base },
   };
   for (const [key, mask, sat] of [['tNear', 'tWaterNear', world.sat.near], ['tFar', 'tWaterFar', world.sat.far]]) {
     const { m, o } = satTransform(sat); uniforms[key === 'tNear' ? 'uNearM' : 'uFarM'].value.copy(m); uniforms[key === 'tNear' ? 'uNearO' : 'uFarO'].value.copy(o);
@@ -132,7 +132,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
       .replace('#include <common>', `#include <common>
         varying vec2 vGround;
         uniform sampler2D tNear, tFar, tWaterNear, tWaterFar, tCut, tGrain;
-        uniform mat3 uNearM, uFarM; uniform vec2 uNearO, uFarO; uniform vec4 uCutBox; uniform float uTime, uDark;
+        uniform mat3 uNearM, uFarM; uniform vec2 uNearO, uFarO; uniform vec4 uCutBox; uniform float uTime, uDark, uBase;
         ${PAINT_GLSL}
         float gWater, gRough; vec3 gBump, gSat;
         float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -146,7 +146,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
         vec2 in2 = smoothstep(vec2(0.0), vec2(0.02), uvN) * smoothstep(vec2(0.0), vec2(0.02), 1.0 - uvN); float inNear = in2.x * in2.y;
         vec3 sat = mix(texture2D(tFar, uvF).rgb, texture2D(tNear, uvN).rgb, inNear);
         gWater = smoothstep(0.35, 0.65, mix(texture2D(tWaterFar, uvF).r, texture2D(tWaterNear, uvN).r, inNear));
-        float viewD = length(vViewPosition), close = 1.0 - smoothstep(40.0, 320.0, viewD), mid = 1.0 - smoothstep(300.0, 1500.0, viewD);
+        float viewD = length(vViewPosition), close = 1.0 - smoothstep(40.0, 320.0, viewD), tiny = 1.0 - smoothstep(14.0, 55.0, viewD), mid = 1.0 - smoothstep(300.0, 1500.0, viewD);
         // What the photo shows here: turf is greener than it is red, sand and paving are not.
         float lum = dot(sat, vec3(0.2126, 0.7152, 0.0722)), green = smoothstep(0.0, 0.035, sat.g - max(sat.r, sat.b) * 1.02), grey = 1.0 - smoothstep(0.04, 0.16, (max(sat.r, max(sat.g, sat.b)) - min(sat.r, min(sat.g, sat.b))) / max(lum, 0.02));
         // Photos from orbit are washed out by haze: pull the brightest roofs and sand back from white.
@@ -155,16 +155,21 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
         // Close to the circuit you stand on this ground. There the photo's blur, its tree shadows and its parked cars
         // would show, so keep only its broad tone and build the surface itself: raked sand and gravel, or paving.
         float byTrack = smoothstep(0.03, 0.2, texture2D(uFloodMask, (vFloodXZ - uFloodBox.xy) / uFloodBox.z).r) * inNear * (1.0 - gWater);
-        { vec3 broad = textureLod(tNear, uvN, 5.0).rgb; float bl = dot(broad, vec3(0.2126, 0.7152, 0.0722)), n1 = gFbm(vGround * 0.05), n2 = gFbm(vGround * 0.45);
+        // Further out the photo is fine from the air, but from a stand or a trackside camera it is a smear of old shadows:
+        // from low down the same treatment reaches the horizon, with grass and scrub where the photo is green.
+        float low = (1.0 - smoothstep(45.0, 190.0, cameraPosition.y - uBase)) * (1.0 - gWater); byTrack = max(byTrack, low);
+        { vec3 broad = mix(textureLod(tFar, uvF, 3.5).rgb, textureLod(tNear, uvN, 5.0).rgb, inNear); float bl = dot(broad, vec3(0.2126, 0.7152, 0.0722)), n1 = gFbm(vGround * 0.05), n2 = gFbm(vGround * 0.45);
           vec3 sand = mix(vec3(0.150, 0.126, 0.092), vec3(0.205, 0.176, 0.132), n1) * (0.78 + 0.44 * n2), stone = vec3(0.150, 0.146, 0.136) * (0.85 + 0.3 * n2);
           vec3 built = mix(sand, stone, smoothstep(0.3, 0.7, grey * smoothstep(0.1, 0.3, bl) + (n1 - 0.5) * 0.4)) * (0.8 + 0.5 * clamp(bl, 0.0, 0.8));
-          sat = mix(sat, built, byTrack * 0.88); green *= 1.0 - byTrack; }
+          float scrub = smoothstep(0.0, 0.03, broad.g - max(broad.r, broad.b) * 1.01) * smoothstep(0.25, 0.6, n1 * 0.6 + n2 * 0.5) * low;
+          built = mix(built, vec3(0.050, 0.066, 0.026) * (0.7 + 0.6 * n2), scrub * 0.85);
+          sat = mix(sat, built, byTrack * 0.88); green = mix(green * (1.0 - byTrack), scrub, low); }
         // Grain the photo cannot resolve: clumps metres across, then grit, then blades of turf close up.
         float clump = gFbm(vGround * 0.11), grit = gFbm(vGround * 1.7), fine = 0.5 * gNoise(mat2(0.83, 0.56, -0.56, 0.83) * vGround * 7.3) + 0.5 * gNoise(mat2(0.36, -0.93, 0.93, 0.36) * vGround * 12.1), blades = gNoise(vec2(vGround.x * 23.0, vGround.y * 5.0) + clump * 4.0);
         // Paved ground is laid in slabs: joints every four metres, each slab a slightly different grey.
         vec2 slab = vGround / 4.0, joint = abs(fract(slab) - 0.5);
         float paved = grey * (1.0 - green) * smoothstep(0.12, 0.3, lum), seam = smoothstep(0.485, 0.497, max(joint.x, joint.y)), tone = gHash(floor(slab));
-        vec3 land = sat * (0.8 + 0.4 * clump * mid) * mix(1.0, 0.62 + 0.76 * mix(grit * 0.55 + fine * 0.45, blades, green), close);
+        vec3 land = sat * (0.8 + 0.4 * clump * mid) * mix(1.0, 0.62 + 0.76 * mix(grit * 0.55 + mix(0.5, fine, tiny) * 0.45, mix(grit, blades, tiny), green), close);
         land *= mix(1.0, (0.9 + 0.2 * tone) * (1.0 - 0.45 * seam), paved * close);
         land = mix(land, land * vec3(0.92, 1.06, 0.84), green * (clump - 0.4) * mid);
         // Beside the circuit the photo is too coarse to stand on: turquoise paint and turf are laid over it.

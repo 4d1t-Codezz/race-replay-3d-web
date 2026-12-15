@@ -136,6 +136,14 @@ export function pbr(name, repeat, opts = {}) {
   return new THREE.MeshStandardMaterial({ map: load('diff', true), normalMap: load('nor'), roughnessMap: load('rough'), ...opts });
 }
 
+// The scanned asphalt leans slightly across each tile, and a low sun turns that into ripples along the whole track.
+// Only the grain is wanted: take away the tile's own broad lean, and let the grain settle with distance.
+export const GRAIN_NORMAL = `
+  vec3 mapN = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+  mapN.xy -= textureLod(normalMap, vNormalMapUv, log2(float(textureSize(normalMap, 0).x)) - 4.0).xy * 2.0 - 1.0;
+  mapN.xy *= normalScale * (1.0 - 0.75 * smoothstep(30.0, 200.0, length(vViewPosition)));
+  normal = normalize(tbn * mapN);`;
+
 // Track asphalt from the scanned set, made neutral grey at a set albedo. The scan is a near-black brown,
 // and repeating it every 3 m shows up as stripes from a distance, so slow noise varies its brightness.
 export function asphaltMaterial(albedo) {
@@ -145,6 +153,7 @@ export function asphaltMaterial(albedo) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uAlbedo = { value: albedo };
     shader.fragmentShader = shader.fragmentShader
+      .replace('#include <normal_fragment_maps>', GRAIN_NORMAL)
       .replace('#include <common>', `#include <common>
         uniform float uAlbedo;
         float aHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }

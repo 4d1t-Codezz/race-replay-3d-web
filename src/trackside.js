@@ -3,7 +3,7 @@
 // braking boards and tyre marks. Where paint and kerbs go comes from the satellite photo (align-track.py).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { pbr, canvasTexture } from './world.js';
+import { pbr, canvasTexture, GRAIN_NORMAL } from './world.js';
 
 const hash = (n) => { const s = Math.sin(n * 127.1 + 11.7) * 43758.5453; return s - Math.floor(s); };
 const FONT = 'Helvetica Neue, Arial, sans-serif';
@@ -49,6 +49,7 @@ export function runoffMaterial(geo, base, albedo) {
     Object.assign(shader.uniforms, paint, { uAlbedo: { value: albedo } });
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGround;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = vec2(position.x, -position.z);');
     shader.fragmentShader = shader.fragmentShader
+      .replace('#include <normal_fragment_maps>', GRAIN_NORMAL)
       .replace('#include <common>', `#include <common>\nvarying vec2 vGround; uniform float uAlbedo;${PAINT_GLSL}`)
       .replace('#include <map_fragment>', `#include <map_fragment>
         {
