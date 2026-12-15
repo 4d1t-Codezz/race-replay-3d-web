@@ -284,7 +284,7 @@ function flyTo(pos, target, fov, ms = 1600, then) {
   flight = { from: camera.position.clone(), fromT: currentTarget.clone(), fromFov: camera.fov, pos, target, fov, t0: performance.now(), ms, then };
 }
 
-// Trackside TV cameras every ~130 m on the outside of the next bend, raised 7 m.
+// Trackside TV cameras every ~90 m on both sides of the track, 8 to 17 m up.
 const tvCams = [];
 // A camera can't stand inside a building or under one that bridges the track (the hotel).
 const underBuilding = (x, y) => worldGeo.buildings.some(({ p }) => {
@@ -328,16 +328,6 @@ const clearOfOtherTrack = (pos, s) => {
   }
   return true;
 };
-for (let s0 = 0; s0 < tm.length; s0 += 90) for (const out of [1, -1]) { // both sides: behind the barrier, up on a platform over the fence
-  for (const s of [s0, s0 + 12, s0 - 12, s0 + 24, s0 - 24]) {
-    const i = tm.stationIndex(s), side = (tm.k[tm.stationIndex(s + 60)] > 0 ? -1 : 1) * out, name = side > 0 ? 'left' : 'right', ro = tm.runoff[name][i];
-    if (tm.free[name][i] || tm.open[name][i]) continue;
-    const pos = tm.point(i, side * (tm.hw[i] + ro + 2), 8 + Math.min(ro, 40) * 0.08);
-    if (!underBuilding(pos.x, -pos.z) && !insideStand(pos) && clearOfClutter(pos) && !underHotelShell(pos) && clearOfOtherTrack(pos, tm.cum[i])) { tvCams.push({ s: (s + tm.length) % tm.length, pos }); break; }
-  }
-}
-const PALM_CLEARANCE = 36;
-scenery.clearPalms(tvCams.map((c) => c.pos), PALM_CLEARANCE); // the broadcaster has its sight lines cut back
 // Everything solid a camera cannot see through: buildings, the garages, the grandstands.
 const corner = new THREE.Vector3();
 const solids = [
@@ -350,10 +340,34 @@ const solids = [
     return { p, bottom: -1e9, top };
   }),
 ];
-const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt, [
-  ...world.poles.map((p) => ({ x: p.x, z: p.z, r: 1, w: 1, top: terrain.heightAt(p.x, -p.z) + 30 })),
-  ...scenery.palms.filter((p) => !tvCams.some((c) => Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < PALM_CLEARANCE)).map((p) => ({ x: p.x, z: p.z, r: 3, w: 2, top: p.y + 12 })),
-]);
+const posts = world.poles.map((p) => ({ x: p.x, z: p.z, r: 1, w: 1, top: terrain.heightAt(p.x, -p.z) + 30 }));
+const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt, posts);
+// Of the places a camera could stand near each point (a little up or down the track, a taller platform), take the one
+// that sees most of the track with no fence or lamp mast across the view.
+const worth = (pos) => {
+  let sum = 0;
+  for (let m = 0; m < tm.length; m += 25) {
+    const q = tm.point(tm.stationIndex(m), 0), d = q.distanceTo(pos); if (d < 22 || d > 260 || !sight.canSee(pos, q)) continue;
+    sum += 1 / (1 + 2 * sight.veil(pos, q));
+  }
+  return sum;
+};
+for (let s0 = 0; s0 < tm.length; s0 += 90) for (const out of [1, -1]) { // both sides: behind the barrier, up on a platform over the fence
+  let best = null, most = 0;
+  for (const s of [s0, s0 + 14, s0 - 14, s0 + 28, s0 - 28]) {
+    const i = tm.stationIndex(s), side = (tm.k[tm.stationIndex(s + 60)] > 0 ? -1 : 1) * out, name = side > 0 ? 'left' : 'right', ro = tm.runoff[name][i];
+    if (tm.free[name][i] || tm.open[name][i]) continue;
+    for (const up of [0, 3, 6]) {
+      const pos = tm.point(i, side * (tm.hw[i] + ro + 2), 8 + up + Math.min(ro, 40) * 0.08);
+      if (underBuilding(pos.x, -pos.z) || insideStand(pos) || !clearOfClutter(pos) || underHotelShell(pos) || !clearOfOtherTrack(pos, tm.cum[i])) continue;
+      const w = worth(pos) * (1 - up * 0.015); if (w > most) { most = w; best = { s: (s + tm.length) % tm.length, pos }; }
+    }
+  }
+  if (best) tvCams.push(best);
+}
+const PALM_CLEARANCE = 36;
+scenery.clearPalms(tvCams.map((c) => c.pos), PALM_CLEARANCE); // the broadcaster has its sight lines cut back
+posts.push(...scenery.palms.filter((p) => !tvCams.some((c) => Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < PALM_CLEARANCE)).map((p) => ({ x: p.x, z: p.z, r: 3, w: 2, top: p.y + 12 })));
 const director = createDirector({ tm, race, cars, cams: tvCams, sight });
 const chase = { ci: -1, yaw: 0, fov: 55 };
 const sparks = makeSparks(race, tm); scene.add(sparks.mesh);
@@ -643,7 +657,7 @@ window.__replay = {
   openStand: (id) => openStand(stands.find((s) => s.id === id)),
   sit: (id, row, s) => sit(stands.find((x) => x.id === id), row, s),
   start: (k) => document.querySelector(`[data-start="${k}"]`).click(),
-  setMode, clock, race, camera, cars, stands, audio, follow: (ci) => (follow = ci), passes: composer.passes, orbit, scene, renderer, tm, director, tvCams, warm, pace,
+  setMode, clock, race, camera, cars, stands, audio, follow: (ci) => (follow = ci), passes: composer.passes, orbit, scene, renderer, tm, director, tvCams, sight, warm, pace,
 };
 
 $('loadbar').style.width = '100%';

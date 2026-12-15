@@ -331,6 +331,9 @@ export function buildTrackside(tm, meta, quality) {
   const deco = [decal(tm, 38, 1036, 36, 36, Math.PI, yas)]; // it reads from the stand at the end of the run-off
   const stars = letterTexture(512, 1024, (c, w, h) => starGrid(c, w, h, 84, dark));
   deco.push(decal(tm, 12, 1018, 11, 26, 0.34, stars, 0.9), decal(tm, 64, 1018, 11, 26, -0.34, stars, 0.9));
+  // The same grilles on the run-off opposite the south grandstand, where the satellite photo shows them.
+  const wide = letterTexture(1024, 1024, (c, w, h) => starGrid(c, w, h, 102.4, dark));
+  deco.push(decal(tm, 411, -573, 20, 20, -0.75, wide, 0.9), decal(tm, 433, -732, 30, 30, -0.2, wide, 0.9));
   const place = (s, side, out, w, h, map, turn = 0) => { const i = tm.stationIndex(s), d = side * (tm.hw[i] + out); deco.push(decal(tm, tm.x[i] - tm.ty[i] * d, tm.y[i] + tm.tx[i] * d, w, h, Math.atan2(tm.ty[i], tm.tx[i]) + turn, map)); };
   place(392, -1, 13, 26, 9, letterTexture(1024, 356, (c, w, h) => { c.fillStyle = dark; c.beginPath(); c.ellipse(w / 2, h / 2, w * 0.49, h * 0.48, 0, 0, 7); c.fill(); c.fillStyle = white; c.font = `800 170px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('ETIHAD', w / 2, h * 0.53); }));
   for (const m of deco) { materials.push(m.material); group.add(m); }
@@ -354,7 +357,7 @@ export function buildTrackside(tm, meta, quality) {
 // The starting grid: a white bracket ahead of each slot, where the cars line up.
 export function gridBoxes(tm, slots) {
   const pos = [], idx = [];
-  const bar = (s0, s1, d0, d1) => { const b = pos.length / 3; for (const s of [s0, s1]) for (const d of [d0, d1]) { const i = tm.stationIndex(s), f = (((s % tm.length) + tm.length) % tm.length - tm.cum[i]) / tm.seg[i], a = tm.point(i, d, 0.014), c = tm.point((i + 1) % tm.n, d, 0.014); a.lerp(c, f); pos.push(a.x, a.y, a.z); } idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3, b, b + 1, b + 2, b + 1, b + 3, b + 2); };
+  const bar = (s0, s1, d0, d1) => { const b = pos.length / 3; for (const s of [s0, s1]) for (const d of [d0, d1]) { const i = tm.stationIndex(s), f = (((s % tm.length) + tm.length) % tm.length - tm.cum[i]) / tm.seg[i], a = tm.point(i, d, 0.014), c = tm.point((i + 1) % tm.n, d, 0.014); a.lerp(c, f); pos.push(a.x, a.y, a.z); } idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3); };
   for (const { s, d } of slots) { const f = s + 3.1; bar(f, f + 0.15, d - 1.35, d + 1.35); bar(f - 1.4, f, d - 1.35, d - 1.22); bar(f - 1.4, f, d + 1.22, d + 1.35); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, k) => (k % 3 === 1 ? 1 : 0)), 3));
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xcfcfcc, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -2 })); m.receiveShadow = true; return m;

@@ -126,15 +126,16 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     return time;
   };
   // The camera that will hold this car longest, coming towards it rather than going away.
-  function pickCam(ci, t) {
+  function pickCam(ci, t, leave = false) {
     const s = wrap(race.distance(ci, t)), pos = cars[ci].position, sp = cars[ci].userData.vel?.length() || 0; let best = -1, score = -Infinity;
     cams.forEach((c, k) => {
       const ahead = wrap(c.s - s), d = c.pos.distanceTo(pos);
-      if (d < 22 || d > REACH || !sight.canSee(c.pos, pos)) return;
+      if (d < 22 || d > REACH || (leave && k === st.cam) || !sight.canSee(c.pos, pos)) return;
+      if (leave && sight.veil(c.pos, pos)) return;
       const time = holds(c, s, sp); if (time < HOLD) return;
       // How cluttered the view is over the stretch this shot will cover.
       let veil = 0; for (let j = 0; j < 4; j++) veil += c.veil[Math.floor(wrap(s + (j / 3) * Math.min(time, 6) * Math.max(sp, 12)) / STEP) % nS] / 2;
-      const sc = Math.min(time, 8) - Math.abs(d - 110) * 0.014 - (ahead > L / 2 ? 2 : 0) - Math.min(veil, 4) * 2.2 - (k === st.cam ? 20 : 0);
+      const sc = Math.min(time, 8) - Math.abs(d - 110) * 0.014 - (ahead > L / 2 ? 2 : 0) - Math.min(veil, 4) * 2.2 - Math.min(sight.veil(c.pos, pos), 2) * 1.5 - (k === st.cam ? 20 : 0);
       if (sc > score) { score = sc; best = k; }
     });
     return best;
@@ -156,6 +157,9 @@ export function createDirector({ tm, race, cars, cams, sight }) {
           st.blocked = sight.canSee(c.pos, pos) ? 0 : st.blocked + 0.1;
           // Degrees a second the camera has to turn to stay on the car, as it is being played back.
           const v = cars[st.focus].userData.vel, rate = v ? THREE.MathUtils.radToDeg(tmp.subVectors(pos, c.pos).normalize().cross(v).length() / d) * speed : 0;
+          // A fence or a mast has been across the car for a while, and another camera has a clean view of it: go there.
+          st.veiled = sight.veil(c.pos, pos) ? (st.veiled || 0) + 0.1 : 0;
+          if (st.age > 4 && st.veiled > 0.75) { st.veiled = 0.25; if (pickCam(st.focus, t, true) >= 0) cut = st.leave = true; }
           if (st.blocked > (st.age < 2.5 ? 0.9 : 0.35) || d > REACH + 20 || (rate > PAN && st.age > 1)) cut = true;
         }
       }
@@ -166,10 +170,10 @@ export function createDirector({ tm, race, cars, cams, sight }) {
       // The subject changes only after a good look at it, and never in the middle of a shot.
       const keep = !jumped && st.told < 8 && order.includes(st.focus), want = keep ? st.focus : pickFocus(t, order);
       if (want !== st.focus) { st.focus = want; st.told = 0; }
-      const k = pickCam(st.focus, t);
+      let k = st.leave ? pickCam(st.focus, t, true) : -1; st.leave = false; if (k < 0) k = pickCam(st.focus, t);
       if (k >= 0 && k === st.cam && !jumped && !st.heli && st.blocked < 0.3) cut = false; // nothing better: stay with it
       else {
-      st.heli = k < 0; st.cam = k; st.age = 0; st.blocked = 0; st.check = 0.5; st.retry = 2; st.snap = true;
+      st.heli = k < 0; st.cam = k; st.age = 0; st.blocked = 0; st.veiled = 0; st.check = 0.5; st.retry = 2; st.snap = true;
       }
     }
     const car = cars[st.focus], order2 = order, k = order2.indexOf(st.focus), partner = k > 0 ? cars[order2[k - 1]] : null;
