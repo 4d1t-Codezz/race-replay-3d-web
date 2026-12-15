@@ -81,7 +81,7 @@ function merchMaterial(source) {
     // leans and shifts in the seat, and turns their head to follow the cars.
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        varying float vBodyY; attribute vec3 aCheer; attribute vec3 aCheerN;
+        varying float vBodyY, vBodyZ; attribute vec3 aCheer; attribute vec3 aCheerN;
         uniform float uTime, uExcite; uniform vec3 uFocus; float fanUp;
         float fanRand(float k) { return fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719)) * (1.0 + k)) * 43758.5453); }`)
       .replace('#include <beginnormal_vertex>', `
@@ -93,7 +93,7 @@ function merchMaterial(source) {
         vec3 objectNormal = normalize(mix(normal, aCheerN, fanUp));`)
       .replace('#include <begin_vertex>', `
         vec3 transformed = mix(position, aCheer, fanUp);
-        vBodyY = position.y;
+        vBodyY = position.y; vBodyZ = position.z;
         float above = smoothstep(0.1, 0.3, transformed.y);
         transformed.y += above * fanUp * 0.05 * max(0.0, sin(uTime * 8.0 + ph * 30.0));
         // Head and neck follow the nearest car.
@@ -108,7 +108,7 @@ function merchMaterial(source) {
         float nod = (0.045 * sin(uTime * (0.25 + 0.4 * fanRand(4.0)) + ph * 71.0) + 0.08 * fanUp) * above;
         transformed.x += (transformed.y - 0.12) * lean; transformed.z += (transformed.y - 0.12) * nod;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vBodyY; uniform float uStandLight;')
+      .replace('#include <common>', '#include <common>\nvarying float vBodyY, vBodyZ; uniform float uStandLight;')
       .replace('#include <opaque_fragment>', 'outgoingLight += diffuseColor.rgb * vec3(1.0, 0.93, 0.82) * uStandLight * 0.3;\n#include <opaque_fragment>')
       .replace('#include <color_fragment>', `
         #ifdef USE_COLOR
@@ -116,7 +116,8 @@ function merchMaterial(source) {
           vec3 c = diffuseColor.rgb;
           float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)), sat = mx > 0.0 ? (mx - mn) / mx : 0.0;
           float warm = smoothstep(0.0, 0.03, c.r - c.g) * step(c.b, c.g) * smoothstep(0.18, 0.32, sat);
-          float torso = smoothstep(0.1, 0.18, vBodyY) * (1.0 - smoothstep(0.72, 0.8, vBodyY));
+          float hem = 0.115 + 0.36 * clamp(vBodyZ - 0.08, 0.0, 0.4); // the shirt ends at the lap: thighs reach forward under it
+          float torso = smoothstep(hem, hem + 0.02, vBodyY) * (1.0 - smoothstep(0.72, 0.8, vBodyY));
           float keep = step(0.99, min(vColor.r, min(vColor.g, vColor.b)));
           float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
           vec3 dyed = vColor.rgb * (0.25 + 0.95 * smoothstep(0.02, 0.5, lum));

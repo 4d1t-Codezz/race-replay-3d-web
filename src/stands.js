@@ -142,10 +142,10 @@ export function buildStands(tm, specs, quality, sLine, footprints = [], fans = t
       const x = -len / 2 + (sIdx + 0.5) * SEAT_W, y = (r + 1) * ROW_RISE, z = r * ROW_DEPTH + ROW_DEPTH * 0.55;
       if (isAisle(sIdx)) continue; // stairway: no seat, no fan
       const block = Math.floor((x + len / 2) / 24); if (!blocks.has(block)) blocks.set(block, []);
-      blocks.get(block).push(new THREE.Matrix4().makeRotationY(Math.PI).setPosition(x, y, z));
+      blocks.get(block).push(new THREE.Matrix4().makeTranslation(x, y, z)); // backrest away from the track
       if (Math.random() < occupancy) {
         seatToCrowd[r * perRow + sIdx] = people.length;
-        people.push(new THREE.Matrix4().makeRotationY(Math.PI + (Math.random() - 0.5) * 0.25).setPosition(x, y + 0.44, z - 0.02));
+        people.push(new THREE.Matrix4().makeRotationY(Math.PI + (Math.random() - 0.5) * 0.25).setPosition(x, y + 0.44, z + 0.06)); // back against the backrest, heels clear of the row in front
       }
     }
     const crowd = makeCrowd(people, crowdTime);
