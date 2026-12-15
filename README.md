@@ -10,7 +10,7 @@ Pick a grandstand seat, ride on board, follow a car or let the TV director cut b
 
 | | |
 |---|---|
-| ![On the grid](docs/grid.jpg) | ![Turn 9](docs/turn9.jpg) |
+| ![First lap at sunset](docs/grid.jpg) | ![Turn 9](docs/turn9.jpg) |
 | ![On board](docs/onboard.jpg) | ![From the stand](docs/seat.jpg) |
 
 ## How it is made

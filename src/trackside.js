@@ -300,13 +300,14 @@ export function buildTrackside(tm, meta, quality) {
     c.fillStyle = '#e10600'; c.fillRect(0, 0, w, 74); c.fillStyle = '#fff'; c.font = `800 44px ${FONT}`; c.textBaseline = 'middle'; c.fillText('ABU DHABI GRAND PRIX', 34, 40);
     meta.drivers.slice(0, 10).forEach((d, k) => { const x = k < 5 ? 34 : 534, y = 128 + (k % 5) * 90; c.fillStyle = 'rgba(0,0,0,0.45)'; c.fillRect(x, y - 34, 456, 72); c.fillStyle = d.color || '#888'; c.fillRect(x, y - 34, 12, 72); c.fillStyle = '#fff'; c.font = `800 46px ${FONT}`; c.fillText(`${k + 1}  ${d.code}`, x + 34, y + 4); });
   }) });
+  const screens = [];
   for (const [s, side, out] of [[1180, 1, 16], [1640, 1, 18], [2480, -1, 14], [3480, 1, 22], [4180, -1, 12], [150, -1, 9]]) {
     const i = tm.stationIndex(s), name = side > 0 ? 'left' : 'right', p = tm.point(i, side * (tm.hw[i] + tm.runoff[name][i] + out)); let clear = true;
     for (let j = 0; j < n && clear; j += 2) if (Math.hypot(tm.x[j] - p.x, tm.y[j] + p.z) < tm.hw[j] + 9) clear = false;
     for (const q of tm.lane) if (Math.hypot(q.x - p.x, q.y + p.z) < 14) clear = false;
     if (!clear) continue;
     const g = new THREE.Group(), legs = new THREE.Mesh(mergeGeometries([box(0.4, 5, 0.4, -4, 2.5, 0), box(0.4, 5, 0.4, 4, 2.5, 0), box(11.4, 6.7, 0.7, 0, 8, 0), box(5, 0.6, 2.6, -3, 0.3, 0), box(5, 0.6, 2.6, 3, 0.3, 0)]), truss), face = new THREE.Mesh(new THREE.PlaneGeometry(10.8, 6.08), screenMat);
-    face.position.set(0, 8, 0.36); g.add(legs, face); g.position.copy(p); g.rotation.y = outward(i, side) + Math.PI + side * 0.35; legs.castShadow = true; group.add(g);
+    face.position.set(0, 8, 0.36); g.add(legs, face); g.position.copy(p); g.rotation.y = outward(i, side) + Math.PI + side * 0.35; legs.castShadow = true; group.add(g); screens.push(p);
   }
 
   // ---- Lettering and patterns painted on the run-off ----
@@ -336,7 +337,7 @@ export function buildTrackside(tm, meta, quality) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4)); g.setIndex(idx); g.computeVertexNormals();
     const marks = add(g, std({ color: 0x060606, vertexColors: true, transparent: true, depthWrite: false, roughness: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -2 })); marks.renderOrder = 2;
   }
-  return { group, poles: poles.map((x) => x.p), floodHeads: headMat, materials, stretches };
+  return { group, poles: poles.map((x) => x.p), floodHeads: headMat, materials, stretches, screens };
 }
 
 // The starting grid: a white bracket ahead of each slot, where the cars line up.

@@ -10,7 +10,7 @@
     "build:race": "node scripts/build-race.mjs",
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test test/",
+    "test": "node --test \"test/*.test.mjs\"",
     "start": "vite build && electron .",
     "dist:mac": "vite build && electron-builder --mac --arm64 --x64 --publish never",
     "dist:win": "vite build && electron-builder --win --x64 --publish never",

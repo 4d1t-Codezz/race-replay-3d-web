@@ -65,9 +65,9 @@ export function buildSight(tm, solids, shell, heightAt) {
   // The shot frames about 18 m by 32 m around the car, so test across that frame, not just the car:
   // a roof or a wall just under the line of sight otherwise fills half the picture.
   function canSee(from, to) {
-    const dx = to.x - from.x, dz = to.z - from.z, d = Math.hypot(dx, dz) || 1, w = Math.max(9, d * 0.2), sx = (-dz / d) * w, sz = (dx / d) * w;
+    const dx = to.x - from.x, dz = to.z - from.z, d = Math.hypot(dx, dz) || 1, w = Math.max(7, d * 0.11), sx = (-dz / d) * w, sz = (dx / d) * w;
     return overGround(from, to) && clear(from.x, from.y, from.z, to.x, to.y + 0.8, to.z) && clear(from.x, from.y, from.z, to.x + sx, to.y + 0.8, to.z + sz) && clear(from.x, from.y, from.z, to.x - sx, to.y + 0.8, to.z - sz)
-      && clear(from.x, from.y, from.z, to.x, to.y + 6, to.z) && clear(from.x, from.y, from.z, to.x + sx, to.y + 6, to.z + sz) && clear(from.x, from.y, from.z, to.x - sx, to.y + 6, to.z - sz);
+      && clear(from.x, from.y, from.z, to.x, to.y + 4, to.z) && clear(from.x, from.y, from.z, to.x + sx, to.y + 4, to.z + sz) && clear(from.x, from.y, from.z, to.x - sx, to.y + 4, to.z - sz);
   }
   return { clear, canSee };
 }
@@ -79,8 +79,8 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     c.vis = new Uint8Array(nS);
     for (let k = 0; k < nS; k++) { const p = tm.point(tm.stationIndex(k * STEP), 0); if (p.distanceTo(c.pos) < REACH && sight.canSee(c.pos, p)) c.vis[k] = 1; }
   }
-  const st = { cam: -1, focus: 0, age: 0, told: 99, dir: new THREE.Vector3(1, 0, 0), yaw: 0, blocked: 0, heli: false, check: 0, pair: 0, fov: 20, high: 62, highTo: 62, last: new THREE.Vector3(), heliPos: new THREE.Vector3(), retry: 0, sway: Math.random() * 100 };
-  const aim = new THREE.Vector3(), tmp = new THREE.Vector3();
+  const st = { cam: -1, focus: 0, age: 0, told: 99, dir: new THREE.Vector3(1, 0, 0), yaw: 0, blocked: 0, heli: false, check: 0, pair: 0, fov: 20, high: 62, highTo: 62, back: 115, side: 45, last: new THREE.Vector3(), heliPos: new THREE.Vector3(), retry: 0, sway: Math.random() * 100 };
+  const aim = new THREE.Vector3(), tmp = new THREE.Vector3(), at = new THREE.Vector3(), from = new THREE.Vector3();
   const running = (t) => race.order(t).filter((ci) => !race.retired(ci, t));
 
   // The closest fight near the front; the leader if nobody is fighting.
@@ -168,11 +168,22 @@ export function createDirector({ tm, race, cars, cams, sight }) {
       st.yaw = st.snap ? car.rotation.y : st.yaw + turn * (1 - Math.exp(-dt / 2.5));
       // Low enough to see along the cars, and higher only where a roof would be in the way.
       if (st.snap || (st.climb = (st.climb ?? 0) - dt) <= 0) {
-        st.climb = 0.4; const sx = -Math.cos(st.yaw) * 115 + Math.sin(st.yaw) * 45, sz = Math.sin(st.yaw) * 115 + Math.cos(st.yaw) * 45;
-        st.highTo = [45, 62, 85, 110, 140].find((h) => sight.canSee(tmp.set(car.position.x + sx, car.position.y + h, car.position.z + sz), car.position)) ?? 140;
+        st.climb = 0.3; const p = car.position, v = car.userData.vel, best = { high: 190, back: st.back, side: st.side };
+        // The bottom of the frame shows the ground between the car and the camera: that must be clear as well,
+        // and still be clear a couple of seconds on.
+        const open = (h, back, side) => {
+          const ox = -Math.cos(st.yaw) * back + Math.sin(st.yaw) * side, oz = Math.sin(st.yaw) * back + Math.cos(st.yaw) * side, near = Math.min(0.3, 26 / Math.hypot(ox, oz));
+          return [0, 1.2, 2.4].every((s) => {
+            at.copy(p); if (v) at.addScaledVector(v, s); from.set(at.x + ox, at.y + h, at.z + oz);
+            return sight.canSee(from, at) && sight.canSee(from, at.set(at.x + ox * near, at.y, at.z + oz * near));
+          });
+        };
+        const heights = [45, 62, 85, 110, 140, 165];
+        if (st.snap) { let found = false; for (const h of heights) { for (const [back, side] of [[115, 45], [115, -45], [-115, 45], [-115, -45], [30, 60], [30, -60]]) if (open(h, back, side)) { Object.assign(best, { high: h, back, side }); found = true; break; } if (found) break; } st.back = best.back; st.side = best.side; } else best.high = heights.find((h) => open(h, st.back, st.side)) ?? 190;
+        st.highTo = best.high;
       }
       st.high = st.snap ? st.highTo : st.high + (st.highTo - st.high) * (1 - Math.exp(-dt / 1.2));
-      pos = st.heliPos.set(car.position.x - Math.cos(st.yaw) * 115 + Math.sin(st.yaw) * 45, car.position.y + st.high, car.position.z + Math.sin(st.yaw) * 115 + Math.cos(st.yaw) * 45);
+      pos = st.heliPos.set(car.position.x - Math.cos(st.yaw) * st.back + Math.sin(st.yaw) * st.side, car.position.y + st.high, car.position.z + Math.sin(st.yaw) * st.back + Math.cos(st.yaw) * st.side);
     } else pos = cams[st.cam].pos;
     const dist = pos.distanceTo(aim), frame = st.heli ? 14 + st.pair * 4 : 8.5 + st.pair * Math.min(sep, 30) * 0.4;
     const fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(frame / dist)), 2.5, 46);

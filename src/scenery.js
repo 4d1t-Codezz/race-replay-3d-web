@@ -68,6 +68,26 @@ function satUV(sat, x, y) {
 }
 function insideSat(sat, x, y) { const [u, v] = satUV(sat, x, y); return u >= 0 && u <= 1 && v >= 0 && v <= 1; }
 
+// Roofs wear the satellite photo from far off. Close up it is only a blur, so there it gives way to its own broad
+// tone on gravel ballast, laid in bays with joints.
+function roofPhoto(map) {
+  const mat = new THREE.MeshStandardMaterial({ map, roughness: 0.9 });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vRoof;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoof = position.xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vRoof;
+        float rHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x * 7.13); }
+        float rNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(rHash(i), rHash(i + vec2(1, 0)), f.x), mix(rHash(i + vec2(0, 1)), rHash(i + vec2(1, 1)), f.x), f.y); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        { float far = smoothstep(350.0, 1100.0, length(vViewPosition)); vec3 broad = textureLod(map, vMapUv, 5.5).rgb; float l = dot(broad, vec3(0.2126, 0.7152, 0.0722));
+          vec2 r = mat2(0.94, 0.34, -0.34, 0.94) * vRoof, bay = r / vec2(9.0, 6.0), j = abs(fract(bay) - 0.5); float seam = smoothstep(0.492, 0.498, max(j.x, j.y));
+          vec3 ballast = mix(vec3(0.17, 0.165, 0.155), vec3(0.33, 0.32, 0.30), clamp(l * 1.3, 0.0, 1.0)) * (0.82 + 0.2 * rNoise(r * 0.12) + 0.16 * rNoise(r * 2.3)) * (0.94 + 0.1 * rHash(floor(bay))) * (1.0 - 0.35 * seam);
+          diffuseColor.rgb = mix(ballast, diffuseColor.rgb, far); }`);
+  };
+  return mat;
+}
+
 // Mapped blocks that hang 20 m up with nothing under them are the sail roofs round the turn 5 hairpin: white
 // fabric on steel columns, not floors of windows.
 const isCanopy = (b) => b.b >= 15 && b.h - b.b < 10;
@@ -185,7 +205,8 @@ export function buildScenery(meta, tm, world, stands, flood, terrain) {
   const wallMeshes = walls.map((g, k) => { const mesh = new THREE.Mesh(g, wallMats[k]); mesh.castShadow = mesh.receiveShadow = true; group.add(mesh); return mesh; });
   const roofMats = [], roofMeshes = [];
   for (const k of ['near', 'far']) {
-    const mat = applyFloodMask(new THREE.MeshStandardMaterial({ map: terrain.photos[k], roughness: 0.9 }), flood, 0.3);
+    const mat = applyFloodMask(roofPhoto(terrain.photos[k]), flood, 0.3);
+    mat.customProgramCacheKey = () => 'roof-photo';
     roofMats.push(mat);
     const r = new THREE.Mesh(roofs[k], mat); r.castShadow = true; group.add(r); roofMeshes.push(r);
   }

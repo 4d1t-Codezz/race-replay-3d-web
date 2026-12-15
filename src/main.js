@@ -84,7 +84,7 @@ Object.assign(sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, n
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03; // no shadow-acne stripes on the flat track
 scene.add(sun, sun.target);
 const flood = new THREE.DirectionalLight(0xfff4e4, 0); flood.position.set(0, 500, 0); scene.add(flood);
-const hemi = new THREE.HemisphereLight(0xe9e7e6, 0x7d7161, 0.8); scene.add(hemi);
+const hemi = new THREE.HemisphereLight(0xf4e8d8, 0x82745f, 0.8); scene.add(hemi);
 scene.fog = new THREE.FogExp2(0x9fb0c8, 0.00018);
 
 // Multisampled HDR target: proper anti-aliasing on geometry edges (plus SMAA at the end for the rest).
@@ -237,6 +237,7 @@ function updateSky(t) {
   const floodDir = new THREE.Vector3(0.1, 1, 0.14).normalize();
   const keyDir = elev > 0 ? dir : floodDir.clone().lerp(dir.clone().setY(Math.max(0.05, dir.y)), day).normalize();
   sun.intensity = 3.1 * day + LIGHT.key * night; sun.color.setRGB(1, 0.72 + 0.25 * night, 0.46 + 0.46 * night); sun.shadow.intensity = 1 - 0.35 * night;
+  sun.shadow.normalBias = night > 0.5 ? 0.03 : 0.32; // a sun this low otherwise draws the shadow map's own steps across the road
   flood.intensity = LIGHT.flood * Math.max(night, 0.3); hemi.intensity = 1.15 + 0.1 * day + (LIGHT.hemi - 0.8) * night;
   world.floodHeads.emissiveIntensity = 1.2 + 2.6 * night; // the masts are switched on well before lights out
   scenery.update(performance.now() / 1000, night); terrain.update(performance.now() / 1000, night); pitLane.update(night);
@@ -248,7 +249,7 @@ function updateSky(t) {
   const az = Math.atan2(dir.z, dir.x) / (2 * Math.PI) + 0.5; su.uTurn.value = su.uSun.value - az; scene.environmentRotation.y = night > 0.5 ? 0 : su.uTurn.value * 2 * Math.PI;
   const glow = THREE.MathUtils.clamp((elev + 11) / 16, 0, 1); su.uDusk.value = 0.95 * glow * glow; su.uTint.value.setRGB(1, 0.94 + 0.06 * day, 0.9 + 0.1 * day); su.uNight.value = 1 - glow;
   scene.environmentIntensity = 0.95 + 0.1 * day - 0.5 * night; // the lamps mirrored in the paint otherwise burn out
-  scene.fog.color.setRGB(0.013 + 0.45 * day * day, 0.014 + 0.36 * day * day, 0.022 + 0.27 * day * day); // the haze on the horizon, peach at sunset
+  scene.fog.color.setRGB(0.013 + 0.40 * day * day, 0.014 + 0.35 * day * day, 0.022 + 0.30 * day * day); scene.fog.density = mode === 'overview' || mode === 'stand' ? 0.00005 : 0.00016; // the haze on the horizon, peach at sunset
   bloom.strength = 0.05 + 0.17 * night; bloom.threshold = 0.92 + 0.5 * night; // at night only the lamps and sparks glow, not every glint on the paint
   for (const st of stands) st.roofTop.color.setScalar(0.42 - 0.36 * night); // the floodlights point at the track, not up at the roofs
   return keyDir;
@@ -301,7 +302,7 @@ const insideStand = (pos) => standBlocks.some((block) => {
   return block.geometry.boundingBox.clone().expandByScalar(1).containsPoint(block.worldToLocal(pos.clone()));
 });
 // Real camera platforms stand clear of trees and light poles, so a crown or pole never fills the lens.
-const clearOfClutter = (pos) => world.poles.every((p) => Math.hypot(p.x - pos.x, p.z - pos.z) > 8);
+const clearOfClutter = (pos) => world.poles.every((p) => Math.hypot(p.x - pos.x, p.z - pos.z) > 14) && world.trackside.screens.every((p) => Math.hypot(p.x - pos.x, p.z - pos.z) > 45);
 // ...nor under the hotel's lattice dome, which would sit across the lens (its local frame is a unit sphere).
 const underHotelShell = (pos) => {
   const sh = scenery.hotelShell; if (!sh) return false;
@@ -330,6 +331,7 @@ const corner = new THREE.Vector3();
 const solids = [
   ...scenery.buildings.map((b) => { let low = Infinity; for (let k = 0; k < b.p.length; k += 2) low = Math.min(low, terrain.heightAt(b.p[k], b.p[k + 1])); return { p: b.p, bottom: b.b > 3 ? low + b.b : -1e9, top: low + Math.max(b.h, b.b + 4) }; }),
   ...pitLane.solids,
+  ...world.trackside.screens.map((q) => ({ p: [[-6, -6], [6, -6], [6, 6], [-6, 6]].flatMap(([a, b]) => [q.x + a, -q.z + b]), bottom: -1e9, top: q.y + 12 })),
   ...standBlocks.map((block) => {
     const bb = block.geometry.boundingBox || (block.geometry.computeBoundingBox(), block.geometry.boundingBox), p = []; let top = -Infinity;
     for (const [x, z] of [[bb.min.x, bb.min.z], [bb.max.x, bb.min.z], [bb.max.x, bb.max.z], [bb.min.x, bb.max.z]]) { block.localToWorld(corner.set(x, bb.max.y, z)); p.push(corner.x, -corner.z); top = Math.max(top, corner.y); }
