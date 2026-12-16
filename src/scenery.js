@@ -5,11 +5,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { W, canvasTexture, applyFloodMask } from './world.js';
+import { roomsBehindGlass } from './interiors.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const WINDOW_W = 3.6, FLOOR_H = 3.3, CELLS = 8; // facade texture: 8 x 8 window cells
 
-export async function loadWorldData(base) { return (await fetch(`${base}data/world.json`)).json(); }
+export async function loadWorldData(base) {
+  const [world, around] = await Promise.all(['world', 'surroundings'].map(async (f) => (await fetch(`${base}data/${f}.json`)).json()));
+  return { ...world, around };
+}
 
 // The three kinds of facade around Yas Island: glass curtain walls (towers and hotels), punched windows in a
 // rendered wall, and ribbon windows. One texture cell is one window bay by one floor. The glass is coated,
@@ -21,7 +25,7 @@ const PANES = { // glass in one cell, as [x0, y0, x1, y1] fractions, y from the 
   punched: [[0.2, 0.2, 0.8, 0.74]],
   ribbon: [[0, 0.24, 0.496, 0.76], [0.504, 0.24, 1, 0.76]],
 };
-function facadeTextures(style) {
+export function facadeTextures(style) {
   const S = 1024, w = S / CELLS, cells = [];
   for (let i = 0; i < CELLS; i++) for (let j = 0; j < CELLS; j++) {
     // A third of rooms lit: warm lamps or cool office light, at varied brightness, some with blinds part-drawn.
@@ -119,7 +123,7 @@ function buildingsGeometry(list, heightAt, world) {
     const style = top > 25 ? (hash % 4 ? 0 : 2) : hash % 3; // towers are mostly glass
     col.set(style === 0 ? GLASS_TINTS[hash % GLASS_TINTS.length] : PALETTE[hash % PALETTE.length]);
     const { p: wp, uv: wu, c: wc } = buckets[style];
-    let run = 0;
+    let run = (hash % 61) * 12 * CELLS * WINDOW_W; // its own stretch of the pattern, so no two buildings have the same rooms lit
     for (let i = 0; i < pts.length; i++) {
       const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length], len = Math.hypot(bx - ax, by - ay);
       const A = W(ax, ay, y0), B = W(bx, by, y0), C = W(bx, by, y1), D = W(ax, ay, y1);
@@ -239,7 +243,7 @@ export function buildScenery(meta, tm, world, stands, flood, terrain) {
   const { walls, roofs } = buildingsGeometry(buildings.filter((b) => !isCanopy(b)), heightAt, world);
   const sails = canopies(buildings.filter(isCanopy), heightAt, tm, flood); group.add(sails);
   const relief = buildingRelief(buildings.filter((b) => !isCanopy(b)), heightAt, tm, flood); group.add(relief);
-  const wallMats = FACADES.map((style) => new THREE.MeshStandardMaterial({ vertexColors: true, ...facadeTextures(style), emissive: 0xffffff, emissiveIntensity: 0, roughness: 1, metalness: 1 }));
+  const wallMats = FACADES.map((style) => roomsBehindGlass(new THREE.MeshStandardMaterial({ vertexColors: true, ...facadeTextures(style), emissive: 0xffffff, emissiveIntensity: 0, roughness: 1, metalness: 1 }), [WINDOW_W, FLOOR_H, 4.5], { uplight: 1.1 }));
   const wallMeshes = walls.map((g, k) => { const mesh = new THREE.Mesh(g, wallMats[k]); mesh.castShadow = mesh.receiveShadow = true; group.add(mesh); return mesh; });
   const roofMats = [], roofMeshes = [];
   for (const k of ['near', 'far']) {
@@ -284,7 +288,7 @@ export function buildScenery(meta, tm, world, stands, flood, terrain) {
   return {
     group,
     occluders: [...wallMeshes, ...roofMeshes, trunkMesh, crownMesh], // for camera line-of-sight checks
-    palms: spots,
+    palms: spots, palmMeshes: [trunkMesh, crownMesh],
     clearPalms(points, reach) {
       const none = new THREE.Matrix4().makeScale(0, 0, 0);
       spots.forEach((p, k) => { if (points.some((c) => Math.hypot(c.x - p.x, c.z - p.z) < reach)) { trunkMesh.setMatrixAt(k, none); crownMesh.setMatrixAt(k, none); } });
@@ -294,7 +298,7 @@ export function buildScenery(meta, tm, world, stands, flood, terrain) {
     hotelShell: shell,
     update(time, night) {
       for (const mat of wallMats) {
-        mat.emissiveIntensity = 0.85 * night; sails.children[0].material.emissiveIntensity = 0.16 * night; // lit from below; only the lit windows glow
+        mat.emissiveIntensity = 0.2 + 0.75 * night; sails.children[0].material.emissiveIntensity = 0.16 * night; // lit from below; only the lit windows glow
         mat.roughness = 1 + 1.5 * night; mat.metalness = 1 - 0.7 * night; // the night panorama is a neon city; Yas glass reads dark
         mat.color.setScalar(0.72 - 0.5 * night); // pale render reads as white glare in the low sun otherwise
       }

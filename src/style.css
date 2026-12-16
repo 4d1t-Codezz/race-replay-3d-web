@@ -45,3 +45,19 @@ button.hot { border-color: rgba(255,59,48,0.6); }
 #toast { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); padding: 8px 14px; border-radius: 10px; z-index: 30; }
 .credits { position: fixed; left: 28px; bottom: 16px; z-index: 5; font-size: 11px; color: var(--mute); text-shadow: 0 1px 4px #000; }
 .credits a { color: #cfd5df; }
+
+/* Phones: everything reachable with a thumb, nothing on top of anything else. */
+#app canvas { touch-action: none; }
+@media (max-width: 900px), (max-height: 520px) {
+  #picker header { top: 12px; left: 14px; right: 14px; }
+  #picker .title { font-size: 21px; margin: 2px 0; }
+  #picker header .sub { font-size: 12px; }
+  .credits { left: 14px; right: 14px; bottom: 8px; font-size: 9px; }
+  .tag { padding: 5px 8px; } .tag span { font-size: 10px; }
+  #standPanel { top: 10px; left: 10px; right: 10px; } .card { padding: 12px 14px; } .card h2 { font-size: 18px; } .card.wide { margin: 0 12px; }
+  .choices button { padding: 10px 12px; font-size: 14px; }
+  #controls { width: calc(100vw - 16px); min-width: 0; bottom: calc(8px + env(safe-area-inset-bottom)); flex-wrap: wrap; justify-content: center; gap: 6px; padding: 8px; }
+  #controls button, #controls select { padding: 8px 9px; font-size: 13px; min-height: 38px; }
+  #timeline { flex: 1 1 100%; order: -1; height: 26px; } #lapLabel { min-width: 70px; font-size: 13px; }
+}
+@media (max-height: 520px) { #picker header .sub, .tag span, .credits { display: none; } .tag { padding: 3px 8px; } .screen { gap: 6px; } #standPanel { right: auto; max-width: 300px; } #timeline { flex: 1 1 120px; order: 0; } }

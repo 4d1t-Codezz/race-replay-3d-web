@@ -2,6 +2,8 @@
 // that takes the exit under turn 1. Built along the same path the cars drive (race.json's pitLane).
 import * as THREE from 'three';
 import { DOOR, garageInteriors } from './garages.js';
+import { facadeTextures } from './scenery.js';
+import { roomsBehindGlass } from './interiors.js';
 import { W, pbr, asphaltMaterial, canvasTexture, roofMaterial, applyFloodMask, LANE_HALF, BOX_DEPTH } from './world.js';
 
 const SHOULDER = 0.6, GARAGE_H = 4.6, ROOF_H = 11.6;
@@ -58,7 +60,7 @@ function garageTexture(boxes, colors, u0, u1, emissive) {
 
 export function buildPitLane(meta, tm, heightAt, flood, quality) {
   const group = new THREE.Group(), lane = tm.lane, pl = meta.pitLane;
-  if (!lane.length) return { group, solids: [], update() {} };
+  if (!lane.length) return { group, solids: [], garages: [], update() {} };
   const ground = lane.map((q) => ({ l: heightAt(...sideXY(q, q.left + SHOULDER)), r: heightAt(...sideXY(q, -q.right - SHOULDER)), c: heightAt(q.x, q.y) }));
   function sideXY(q, o) { return [q.x - q.ty * o, q.y + q.tx * o]; }
   lane.forEach((q, k) => { q.k = k; });
@@ -104,20 +106,27 @@ export function buildPitLane(meta, tm, heightAt, flood, quality) {
   };
   wall(u0, u1, DOOR.height, GARAGE_H);
   { let from = u0; for (const u of pl.boxes.flatMap((b) => [b.u - DOOR.offset, b.u + DOOR.offset]).sort((a, b) => a - b)) { if (u - DOOR.half > from + 0.1) wall(from, u - DOOR.half, -0.05, DOOR.height); from = Math.max(from, u + DOOR.half); } if (from < u1 - 0.1) wall(from, u1, -0.05, DOOR.height); }
-  const rooms = garageInteriors(pl.boxes.map((b) => {
+  const garages = pl.boxes.map((b) => {
     const q = edge(b.u), o = at(q, face(q) - 0.04, q.z - 0.04), into = at(q, face(q) - 1.04, q.z - 0.04).sub(o).normalize(), up = new THREE.Vector3(0, 1, 0);
-    return { matrix: new THREE.Matrix4().makeBasis(up.clone().cross(into), up, into).setPosition(o), color: teamColor[b.team] || '#888' };
-  }));
+    return { matrix: new THREE.Matrix4().makeBasis(up.clone().cross(into), up, into).setPosition(o), color: teamColor[b.team] || '#888', team: b.team };
+  }), rooms = garageInteriors(garages);
   group.add(rooms.mesh);
-  const glass = canvasTexture(256, (c, s) => {
-    c.fillStyle = '#b9bcc0'; c.fillRect(0, 0, s, s);
-    for (let j = 0; j < 2; j++) for (let i = 0; i < 4; i++) { const g = c.createLinearGradient(0, j * s / 2, 0, (j + 1) * s / 2); g.addColorStop(0, '#5f7385'); g.addColorStop(1, '#2c3a47'); c.fillStyle = g; c.fillRect(i * s / 4 + 3, j * s / 2 + 12, s / 4 - 6, s / 2 - 34); }
-  });
-  const glow = canvasTexture(256, (c, s) => { c.fillStyle = '#000'; c.fillRect(0, 0, s, s); for (let j = 0; j < 2; j++) for (let i = 0; i < 4; i++) { if ((i * 7 + j * 3) % 5 === 0) continue; c.fillStyle = (i + j) % 3 ? '#ffd9a6' : '#dfe9ff'; c.globalAlpha = 0.45 + 0.5 * (((i * 13 + j * 5) % 7) / 7); c.fillRect(i * s / 4 + 3, j * s / 2 + 12, s / 4 - 6, s / 2 - 34); } c.globalAlpha = 1; });
-  const upperMat = new THREE.MeshStandardMaterial({ map: glass, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5, side: THREE.DoubleSide });
+  // Two glazed floors of hospitality and offices, busy on race night.
+  const upperMat = roomsBehindGlass(new THREE.MeshStandardMaterial({ ...facadeTextures('curtain'), emissive: 0xffffff, emissiveIntensity: 0, roughness: 1, metalness: 1, side: THREE.DoubleSide }), [3.2, 3.5, 6], { busy: 0.38 });
   const shell = new THREE.MeshStandardMaterial({ color: 0x8d9095, roughness: 0.75, side: THREE.DoubleSide });
-  const upper = upright(row, face, (q) => q.z + GARAGE_H, (q) => q.z + ROOF_H, null, 1 / 10); { const a = upper.attributes.uv; for (let k = 0; k < a.count; k++) a.setY(k, k % 2 ? 1 : 0); }
+  const upper = upright(row, face, (q) => q.z + GARAGE_H, (q) => q.z + ROOF_H, null, 1 / (3.2 * 8)); { const a = upper.attributes.uv; for (let k = 0; k < a.count; k++) a.setY(k, k % 2 ? 2 / 8 : 0); }
   group.add(new THREE.Mesh(upper, upperMat));
+  // The terrace along the front of the upper floor: a slab, and a glass balustrade with a steel handrail.
+  {
+    const mid = GARAGE_H + 3.5, steel = new THREE.MeshStandardMaterial({ color: 0xb4b7ba, roughness: 0.35, metalness: 0.7 }), pane = new THREE.MeshStandardMaterial({ color: 0xa9bcc4, transparent: true, opacity: 0.16, roughness: 0.08, metalness: 0.3, side: THREE.DoubleSide, depthWrite: false });
+    for (const [h, reach] of [[GARAGE_H, 1.6], [mid, 1.5]]) {
+      const lip = (q) => face(q) + reach;
+      for (const g of [ribbon(row, lip, face, (q) => q.z + h + 0.12), ribbon(row, face, lip, (q) => q.z + h - 0.12), upright(row, lip, (q) => q.z + h - 0.12, (q) => q.z + h + 0.12)]) { const m = new THREE.Mesh(g, shell); m.receiveShadow = true; group.add(m); }
+      group.add(new THREE.Mesh(upright(row, (q) => lip(q) - 0.08, (q) => q.z + h + 0.14, (q) => q.z + h + 1.12), pane));
+      for (const g of [upright(row, (q) => lip(q) - 0.05, (q) => q.z + h + 1.1, (q) => q.z + h + 1.17), ribbon(row, (q) => lip(q) - 0.05, (q) => lip(q) - 0.12, (q) => q.z + h + 1.17)]) group.add(new THREE.Mesh(g, steel));
+    }
+    applyFloodMask(steel, flood, 0.5); applyFloodMask(pane, flood, 0.5);
+  }
   const roofMat = roofMaterial(0x9a9ca0, [1, 1 / 7], { side: THREE.DoubleSide });
   const DEPTH = 17, back = (q) => face(q) - DEPTH;
   group.add(new THREE.Mesh(upright(row, back, (q) => q.z - 2.5, (q) => q.z + ROOF_H), shell));
@@ -167,5 +176,5 @@ export function buildPitLane(meta, tm, heightAt, flood, quality) {
 
   for (const mat of [road, apronMat, paint, concrete, shell, frontMat, upperMat, roofMat]) applyFloodMask(mat, flood, 0.5);
   const solids = [{ p: [...row.map((q) => sideXY(q, face(q))), ...[...row].reverse().map((q) => sideXY(q, back(q)))].flat(), bottom: -1e9, top: W(0, 0, Math.max(...row.map((q) => q.z)) + ROOF_H).y }];
-  return { group, solids, update(night) { rooms.update(night); frontMat.emissiveIntensity = 0.12 + 0.75 * night; upperMat.emissiveIntensity = 0.7 * night; } };
+  return { group, solids, garages, update(night) { rooms.update(night); frontMat.emissiveIntensity = 0.12 + 0.75 * night; upperMat.emissiveIntensity = 0.35 + 0.6 * night; upperMat.metalness = 1 - 0.6 * night; upperMat.color.setScalar(0.8 - 0.25 * night); } };
 }

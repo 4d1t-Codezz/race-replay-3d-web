@@ -7,12 +7,14 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { RaceData } from './race-data.js';
 import { buildWorld, W, applyFloodMask } from './world.js';
 import { gridBoxes } from './trackside.js';
 import { buildTerrain } from './terrain.js';
 import { buildPitLane } from './pitlane.js';
+import { buildCrew } from './crew.js';
 import { buildSight, createDirector } from './director.js';
 import { buildStands, seatView, seatFromHit, emptySeat } from './stands.js';
 import { makeStandInCar, updateCar } from './cars.js';
@@ -22,8 +24,11 @@ import { RaceAudio } from './audio.js';
 import { loadPeople, seatRealPeople, fanUniforms } from './people.js';
 import { makeSparks } from './sparks.js';
 import { standLight } from './crowd.js';
+import { MotionBlurPass, LensShader } from './motion-blur.js';
+import { FocusPass, seeThroughWire } from './focus.js';
 import { STANDS } from './stands-config.js';
 import { buildScenery, loadWorldData } from './scenery.js';
+import { buildSurroundings, floodLamps } from './surroundings.js';
 
 const $ = (id) => document.getElementById(id);
 const BASE = import.meta.env.BASE_URL;
@@ -48,12 +53,18 @@ const fansOn = store.get('fans', 'off') === 'on';
 const race = await load();
 const worldGeo = await loadWorldData(BASE); // real map layer: satellite, buildings, grandstands
 const meta = race.meta;
-// Performance mode only when the user picked it (an older build could switch it on by itself).
-let quality = store.get('quality-set') ? store.get('quality', 'high') : 'high';
+// Full quality, unless this is a phone or a computer without a real graphics card; the button always has the last word.
+const handheld = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
+const weakCard = () => {
+  const gl = document.createElement('canvas').getContext('webgl2', { powerPreference: 'high-performance' }); if (!gl) return true;
+  const info = gl.getExtension('WEBGL_debug_renderer_info'), name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)); gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return /swiftshader|llvmpipe|basic render|(intel(?!.*arc).*(hd|uhd|iris|graphics))|radeon\(tm\) (vega \d+ )?graphics|mali|adreno/i.test(name);
+};
+let quality = store.get('quality-set') ? store.get('quality', 'high') : handheld || weakCard() ? 'low' : 'high';
 
 // ---------- Renderer, scene, lights ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 2 : 1));
+renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 2 : handheld ? 1.6 : 1));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = quality === 'high';
@@ -95,7 +106,7 @@ gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, scale: 1.2, sample
 gtao.normalMaterial.side = THREE.DoubleSide; // or walls seen from their back face let the shading of what's behind them through
 { // Fences, glass, painted marks and the sky must not count as solid for the contact shading.
   const hide = gtao._overrideVisibility.bind(gtao);
-  gtao._overrideVisibility = () => { hide(); scene.traverse((o) => { const m = o.material?.[0] ?? o.material; if (o.isMesh && o.visible && (m.transparent || !m.depthWrite)) { o.visible = false; gtao._visibilityCache.push(o); } }); };
+  gtao._overrideVisibility = () => { hide(); scene.traverse((o) => { const m = o.material?.[0] ?? o.material; if (o.isMesh && o.visible && (m.transparent || !m.depthWrite || m.alphaTest > 0)) { o.visible = false; gtao._visibilityCache.push(o); } }); };
 }
 composer.addPass(gtao);
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.3, 0.45, 0.92);
@@ -105,6 +116,7 @@ bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragm
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 composer.addPass(new SMAAPass());
+const lens = new ShaderPass(LensShader); composer.addPass(lens);
 
 const world = buildWorld(meta, quality, worldGeo, BASE);
 scene.add(world.group);
@@ -114,11 +126,32 @@ const terrain = buildTerrain(tm, worldGeo, world.flood, BASE, applyFloodMask);
 scene.add(terrain.group);
 const pitLane = buildPitLane(meta, tm, terrain.heightAt, world.flood, quality);
 scene.add(pitLane.group);
+const crew = buildCrew(race, pitLane.garages, world.flood); scene.add(crew.group);
 const standsBuilt = buildStands(tm, STANDS, quality, meta.track.sLine, worldGeo.grandstands, fansOn, { heightAt: terrain.heightAt, flood: world.flood });
 scene.add(standsBuilt.group);
 const stands = standsBuilt.stands;
 const scenery = buildScenery(meta, tm, worldGeo, stands, world.flood, terrain);
 scene.add(scenery.group);
+// The island round the circuit: trees, street lamps, yachts and parked cars, kept clear of the track, the pit lane,
+// the stands and the buildings.
+const surroundings = (() => {
+  const CELL = 30, near = new Map(), key = (x, y) => Math.floor(x / CELL) * 4096 + Math.floor(y / CELL), put = (x, y, r) => { const k = key(x, y); (near.get(k) || near.set(k, []).get(k)).push([x, y, r]); };
+  for (let i = 0; i < tm.n; i += 2) for (const [side, ro] of [[1, tm.runoff.left[i]], [-1, tm.runoff.right[i]]]) for (let o = 0; o <= tm.hw[i] + ro + 8; o += 9) { const at = Math.min(o, tm.hw[i] + ro) * side; put(tm.x[i] - tm.ty[i] * at, tm.y[i] + tm.tx[i] * at, 4); }
+  for (const c of tm.lane) for (let o = -c.right; o <= c.left + 8; o += 8) put(c.x - c.ty * o, c.y + c.tx * o, 6);
+  for (const s of pitLane.solids) for (let k = 0; k < s.p.length; k += 2) put(s.p[k], s.p[k + 1], 16);
+  const v = new THREE.Vector3(), frames = stands.map((st) => ({ inv: st.group.matrixWorld.clone().invert(), half: st.len / 2, deep: st.rows * 0.9 }));
+  const walls = scenery.buildings.map((b) => { const xs = b.p.filter((_, k) => k % 2 === 0), ys = b.p.filter((_, k) => k % 2); return { p: b.p, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }; }).filter((b) => b.x1 > -1300 && b.x0 < 1400 && b.y1 > -1700 && b.y0 < 1900);
+  const inside = (p, x, y) => { let c = false; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if ((p[i + 1] > y) !== (p[j + 1] > y) && x < ((p[j] - p[i]) * (y - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) c = !c; return c; };
+  const clear = (x, y, margin) => {
+    const n = Math.ceil((margin + 16) / CELL), a = Math.floor(x / CELL), b = Math.floor(y / CELL);
+    for (let i = a - n; i <= a + n; i++) for (let j = b - n; j <= b + n; j++) for (const [px, py, r] of near.get(i * 4096 + j) || []) if ((px - x) ** 2 + (py - y) ** 2 < (margin + r) ** 2) return false;
+    for (const f of frames) { v.set(x, 0, -y).applyMatrix4(f.inv); if (Math.abs(v.x) < f.half + 8 && v.z > -30 && v.z < f.deep + 12) return false; }
+    if (margin < 20) for (const w of walls) if (x > w.x0 && x < w.x1 && y > w.y0 && y < w.y1 && inside(w.p, x, y)) return false;
+    return true;
+  };
+  return buildSurroundings(worldGeo.around, { heightAt: terrain.heightAt, flood: world.flood, buildings: scenery.buildings, clear });
+})();
+scene.add(surroundings.group); floodLamps(world.flood, surroundings.lamps, worldGeo.around.cars);
 // The post-race show goes up over the W hotel and the marina.
 const fireworks = makeFireworks([scenery.hotelShell?.getWorldPosition(new THREE.Vector3()), stands.find((s) => s.id === 'marina')?.center].filter(Boolean));
 scene.add(fireworks.points);
@@ -141,6 +174,10 @@ const CAR_NIGHT_REFLECTION = 0.95;
 const addContactShadow = (car) => car.add(new THREE.Mesh(contactShadow.geo, contactShadow.mat));
 const cars = race.drivers.map((d) => { const c = makeStandInCar(d); addContactShadow(c); scene.add(c); return c; });
 const lastHeading = cars.map(() => 0);
+// The streaks of a moving picture go in before the lamps' glow.
+const motion = new MotionBlurPass(camera, cars, gtao.normalRenderTarget.depthTexture, innerWidth, innerHeight); composer.insertPass(motion, composer.passes.indexOf(bloom));
+const longLens = new FocusPass(camera, gtao.normalRenderTarget.depthTexture); composer.insertPass(longLens, composer.passes.indexOf(motion));
+const wire = { value: new THREE.Vector2(0, 100) }; seeThroughWire(world.trackside.fenceMat, wire);
 // The real 2026 models stream in after the first frame; stand-ins show until they arrive.
 loadCarModels(BASE, [...new Set(race.drivers.map((d) => d.team))])
   .then((templates) => { race.drivers.forEach((d, ci) => { if (fitCar(cars[ci], d, templates)) addContactShadow(cars[ci]); }); collectCarPaint(); warm(cars); })
@@ -159,7 +196,7 @@ function placeNearFans() {
 // and a few stars. Equirectangular so it stays fixed to the world as you look around.
 skyDome.material.uniforms.tNight.value = (() => {
   const c = document.createElement('canvas'); c.width = 2048; c.height = 1024; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 1024);
-  for (const [at, col] of [[0, '#010207'], [0.3, '#03060f'], [0.42, '#0a1022'], [0.475, '#1c1d35'], [0.5, '#3a2f48'], [0.52, '#121217'], [1, '#08080a']]) gr.addColorStop(at, col);
+  for (const [at, col] of [[0, '#010207'], [0.3, '#03060f'], [0.42, '#080c17'], [0.47, '#121620'], [0.492, '#262422'], [0.5, '#37302a'], [0.52, '#121214'], [1, '#08080a']]) gr.addColorStop(at, col);
   g.fillStyle = gr; g.fillRect(0, 0, 2048, 1024);
   for (let k = 0; k < 900; k++) { const y = Math.random() ** 1.6 * 400; g.fillStyle = `rgba(255,255,255,${0.15 + Math.random() * 0.5 * (1 - y / 400)})`; g.fillRect(Math.random() * 2048, y, 1.4, 1.4); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.mapping = THREE.EquirectangularReflectionMapping; return t;
@@ -252,7 +289,7 @@ function updateSky(t) {
   world.floodHeads.emissiveIntensity = 1.2 + 2.6 * night; // the masts are switched on well before lights out
   scenery.update(performance.now() / 1000, night); terrain.update(performance.now() / 1000, night); pitLane.update(night);
   world.flood.uNight.value = night; standLight.value = night;
-  renderer.toneMappingExposure = 0.92 + 0.06 * day + 0.04 * night;
+  renderer.toneMappingExposure = 0.92 + 0.06 * day + 0.36 * night; // the circuit is lit for television
   const env = night > 0.5 ? envMaps.night : envMaps.dusk, su = skyDome.material.uniforms;
   if (env && scene.environment !== env) scene.environment = env;
   for (const mat of carPaint) { mat.envMap = night > 0.5 ? envMaps.night : null; mat.envMapIntensity = CAR_NIGHT_REFLECTION; }
@@ -340,8 +377,7 @@ const solids = [
     return { p, bottom: -1e9, top };
   }),
 ];
-const posts = world.poles.map((p) => ({ x: p.x, z: p.z, r: 1, w: 1, top: terrain.heightAt(p.x, -p.z) + 30 }));
-const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt, posts);
+const sight = buildSight(tm, solids, scenery.hotelShell, terrain.heightAt);
 // Of the places a camera could stand near each point (a little up or down the track, a taller platform), take the one
 // that sees most of the track with no fence or lamp mast across the view.
 const worth = (pos) => {
@@ -367,12 +403,33 @@ for (let s0 = 0; s0 < tm.length; s0 += 90) for (const out of [1, -1]) { // both 
 }
 const PALM_CLEARANCE = 36;
 scenery.clearPalms(tvCams.map((c) => c.pos), PALM_CLEARANCE); // the broadcaster has its sight lines cut back
-posts.push(...scenery.palms.filter((p) => !tvCams.some((c) => Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < PALM_CLEARANCE)).map((p) => ({ x: p.x, z: p.z, r: 3, w: 2, top: p.y + 12 })));
-const director = createDirector({ tm, race, cars, cams: tvCams, sight });
+// Lamp masts, marshal huts and palms that stand between a camera and the stretch of road it covers are left out for
+// as long as that camera is on air. They change only on a cut, so nothing is ever seen to come or go.
+const seePast = (() => {
+  const gone = new THREE.Matrix4().makeScale(0, 0, 0), q = new THREE.Vector3(); let on = -1, hidden = [];
+  const props = [...world.trackside.props, ...scenery.palms.map((p, k) => ({ x: p.x, z: p.z, r: 2.6, top: p.y + 12, meshes: scenery.palmMeshes, k }))].filter((p) => !(p.meshes === scenery.palmMeshes && tvCams.some((c) => Math.hypot(c.pos.x - p.x, c.pos.z - p.z) < PALM_CLEARANCE)));
+  const across = tvCams.map(({ pos }) => {
+    const roads = []; for (let m = 0; m < tm.length; m += 8) { q.copy(tm.point(tm.stationIndex(m), 0)); const d = q.distanceTo(pos); if (d < 300 && sight.canSee(pos, q)) roads.push({ x: q.x - pos.x, y: q.y + 0.3 - pos.y, z: q.z - pos.z, l2: (q.x - pos.x) ** 2 + (q.z - pos.z) ** 2 }); }
+    return props.filter((p) => roads.some((r) => { const f = ((p.x - pos.x) * r.x + (p.z - pos.z) * r.z) / r.l2; return f > 0 && f < 0.98 && pos.y + r.y * f < p.top && Math.hypot(r.x * f - p.x + pos.x, r.z * f - p.z + pos.z) < p.r + 0.4 + 7 * f; }));
+  });
+  return (cam) => {
+    if (cam === on) return; on = cam;
+    for (const { mesh, k, was } of hidden) { mesh.setMatrixAt(k, was); mesh.instanceMatrix.needsUpdate = true; } hidden = [];
+    for (const p of across[cam] || []) for (const mesh of p.meshes) { const was = new THREE.Matrix4(); mesh.getMatrixAt(p.k, was); hidden.push({ mesh, k: p.k, was }); mesh.setMatrixAt(p.k, gone); mesh.instanceMatrix.needsUpdate = true; }
+  };
+})();
+surroundings.clearTrees(tvCams.map((c) => c.pos), Array.from({ length: Math.floor(tm.length / 15) }, (_, k) => tm.point(tm.stationIndex(k * 15), 0)), sight.canSee);
+const director = createDirector({ tm, race, cars, cams: tvCams, sight, onboardView, stops: crew.stops });
 const chase = { ci: -1, yaw: 0, fov: 55 };
 const sparks = makeSparks(race, tm); scene.add(sparks.mesh);
 
 const carWorld = (ci) => cars[ci].position;
+// The two views from the car: the driver's own eyes, and the broadcast camera on top of the airbox looking down over
+// the helmet and the halo.
+function onboardView(car, kind) {
+  const x0 = car.userData.seat?.x0 ?? 0, at = (x, y) => car.localToWorld(new THREE.Vector3(x, y, 0));
+  return kind === 'onboard' ? { pos: at(x0 + 0.24, 0.98), target: at(x0 + 30, 0.6), fov: 70 } : { pos: at(x0 + 0.06, 1.19), target: at(x0 + 10.06, 1.19 - 10 * Math.tan(0.36)), fov: 64 };
+}
 function updateCamera(dt, t) {
   if (flight) {
     const k = Math.min(1, (performance.now() - flight.t0) / flight.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
@@ -403,12 +460,11 @@ function updateCamera(dt, t) {
       const want = 55 + Math.min(9, sp * 0.1); chase.fov += (want - chase.fov) * (1 - Math.exp(-dt * 2));
       if (Math.abs(camera.fov - chase.fov) > 0.01) { camera.fov = chase.fov; camera.updateProjectionMatrix(); }
     } else {
-      const p = car.localToWorld(mode === 'onboard' ? new THREE.Vector3(0.25, 0.98, 0) : new THREE.Vector3(-0.05, 1.22, 0)), tg = car.localToWorld(new THREE.Vector3(30, 0.6, 0));
-      camera.position.copy(p); currentTarget.copy(tg); camera.lookAt(tg);
-      if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
+      const v = onboardView(car, mode); camera.position.copy(v.pos); currentTarget.copy(v.target); camera.lookAt(v.target);
+      if (camera.fov !== v.fov) { camera.fov = v.fov; camera.updateProjectionMatrix(); }
     }
   } else if (mode === 'tv') {
-    currentTarget.copy(director.update(dt, t, camera, clock.playing ? clock.speed : 0));
+    currentTarget.copy(director.update(dt, t, camera, clock.playing ? clock.speed : 0)); seePast(director.shot.cam);
   }
 }
 
@@ -469,10 +525,17 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     look.yaw -= e.movementX * k; look.pitch = THREE.MathUtils.clamp(look.pitch - e.movementY * k, -1.2, 1.2);
   }
 });
-renderer.domElement.addEventListener('pointerdown', () => (drag = true));
-addEventListener('pointerup', () => (drag = false));
-renderer.domElement.addEventListener('click', () => {
+// One finger (or the mouse) looks around, two fingers zoom.
+const fingers = new Map(); let pinch = 0; const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+renderer.domElement.addEventListener('pointerdown', (e) => { fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); drag = fingers.size === 1; pinch = fingers.size === 2 ? spread() : 0; });
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!fingers.has(e.pointerId)) return; fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && fingers.size === 2) { const now = spread(); if (mode === 'seat') look.fov = THREE.MathUtils.clamp((look.fov * pinch) / Math.max(20, now), 8, 75); pinch = Math.max(20, now); }
+});
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, (e) => { fingers.delete(e.pointerId); drag = false; pinch = 0; });
+renderer.domElement.addEventListener('click', (e) => {
   if (mode !== 'stand' || !activeStand || flight) return;
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); // a tap has no hover before it
   raycaster.setFromCamera(pointer, camera);
   const hit = raycaster.intersectObjects(activeStand.sections)[0];
   if (!hit) return;
@@ -486,7 +549,7 @@ renderer.domElement.addEventListener('wheel', (e) => { if (mode === 'seat') look
 // ---------- Controls strip (fades out 2.5 s after the mouse stops) ----------
 let idleTimer = 0;
 function poke() { $('controls').classList.remove('idle'); idleTimer = 2.5; }
-addEventListener('mousemove', poke);
+addEventListener('mousemove', poke); addEventListener('pointerdown', poke);
 race.drivers.forEach((d, ci) => $('carSel').add(new Option(`${d.code} · ${d.number}`, ci)));
 $('carSel').value = String(VER);
 $('carSel').onchange = (e) => (follow = Number(e.target.value));
@@ -513,7 +576,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'c') { const opts = ['seat', 'tv', 'free', 'onboard', 'tcam', 'chase'], next = opts[(opts.indexOf(mode) + 1) % opts.length]; $('camSel').value = next; setMode(next); }
 });
 function resize() {
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight; camera.zoom = Math.max(0.5, Math.min(1, camera.aspect / 1.25)); /* an upright phone sees wider, not a thin slice */ camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
   composer.setPixelRatio(renderer.getPixelRatio() * pace.scale); composer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', resize);
@@ -575,6 +638,7 @@ function keepInsideWalls(p, carPos) {
 
 // ---------- Frame ----------
 let lastStepT = 0;
+const shadeAt = new THREE.Vector3(); // from a seat, the shadows are drawn round the piece of track you are looking at
 function step(dt) {
   if (clock.playing) clock.t = Math.min(race.duration, clock.t + dt * clock.speed);
   const t = clock.t, f = race.frameAt(t)[0];
@@ -582,35 +646,46 @@ function step(dt) {
     const p = race.pose(ci, t), car = cars[ci];
     const next = W(p.x, p.y, p.z), simStep = clock.playing ? dt * clock.speed : 0;
     car.userData.vel = simStep > 0 ? next.clone().sub(car.position).divideScalar(simStep) : (car.userData.vel || new THREE.Vector3());
-    car.position.copy(next);
+    car.position.copy(next); car.position.y += crew.lift(ci, t);
     const h = p.heading ?? lastHeading[ci];
     let dh = h - lastHeading[ci]; while (dh > Math.PI) dh -= 2 * Math.PI; while (dh < -Math.PI) dh += 2 * Math.PI;
     car.rotation.set(-(p.roll || 0), h, p.pitch, 'YZX'); lastHeading[ci] = h; // nose up and down with the road
-    car.visible = !race.retired(ci, t); // a retired car is wheeled away
+    car.visible = !race.retired(ci, t); // a retired car is wheeled away, or into its garage if it stopped in the pits
+    const home = !car.visible && crew.parked(ci); if (home) { car.visible = true; car.position.copy(home.position); car.rotation.set(0, home.heading, 0, 'YZX'); }
     const simDt = clock.playing ? dt * clock.speed : 0, c = race.cars[ci];
     updateCar(car, c.speed[f], c.brake[f], simDt, simDt > 0 ? dh / simDt : 0, compoundAt(ci, t), c.throttle[f], t);
   });
   sparks.update(t, clock.playing ? dt * clock.speed : 0, cars, f, world.flood.uNight.value);
   const dir = updateSky(mode === 'overview' || mode === 'stand' ? meta.raceStart - 900 : t);
-  const focus = mode === 'seat' && seat ? seat.eye : mode === 'overview' || mode === 'stand' ? currentTarget : carWorld(follow);
+  const focus = mode === 'seat' && seat ? shadeAt.set(0, 0, -62).applyQuaternion(camera.quaternion).add(seat.eye) : mode === 'overview' || mode === 'stand' ? currentTarget : carWorld(mode === 'tv' ? director.focus : follow);
   sun.position.copy(focus).addScaledVector(dir, 600); sun.target.position.copy(focus);
-  updateCamera(dt, t);
-  const fr = race.frameAt(t)[0];
+  updateCamera(dt, t); crew.update(t, camera, world.flood.uNight.value);
+  for (const c of cars) if (c.userData.pilot) c.userData.pilot.visible = mode !== 'onboard' || c !== cars[follow]; // you are the driver
   audio.update(dt, {
     t, playing: clock.playing, speed: clock.speed, mode, camera, cars, follow,
     standId: mode === 'seat' && seat ? seat.stand.id : nearestStand(),
-    rpm: (ci) => race.cars[ci].rpm[fr], throttle: (ci) => race.cars[ci].throttle[fr],
+    stops: crew.stops, heard: mode === 'tv' ? { ci: director.focus, inside: director.shot.board, far: director.shot.heli && !director.shot.board } : mode === 'onboard' || mode === 'tcam' ? { ci: follow, inside: true } : mode === 'chase' ? { ci: follow } : null,
+    engine: (ci) => { // between two samples the revs climb steadily, but a gear change is a jump
+      const c = race.cars[ci], [i, u] = race.frameAt(t), n = Math.min(i + 1, race.frames - 1), shift = c.gear[i] !== c.gear[n], k = shift ? +(u > 0.5) : u, mix = (a) => a[i] + (a[n] - a[i]) * k;
+      return { rpm: mix(c.rpm), gear: c.gear[u > 0.5 ? n : i], throttle: Math.min(1, (c.throttle[i] + (c.throttle[n] - c.throttle[i]) * u) / 100), brake: c.brake[i] ? 1 : 0, speed: c.speed[i] + (c.speed[n] - c.speed[i]) * u };
+    },
     radioFor: (num) => (mode === 'tv' ? race.order(t).slice(0, 3).some((ci) => race.drivers[ci].number === num) : race.drivers[follow].number === num),
   });
   updateCrowds(dt, t);
   const jumped = Math.abs(t - lastStepT) > 1.5; lastStepT = t;
   for (const p of fireworks.update(t, verFinish, renderer.domElement.height, jumped || !clock.playing)) audio.boom(p, camera.position);
-  if (mode === 'overview') for (const st of stands) { const v = st.center.clone().project(camera); st.tag.style.left = `${(v.x * 0.5 + 0.5) * innerWidth}px`; st.tag.style.top = `${(-v.y * 0.5 + 0.5) * innerHeight - 6}px`; }
+  if (mode === 'overview') for (const st of stands) { const v = st.center.clone().project(camera); const half = st.tag.offsetWidth / 2 + 6; st.tag.style.left = `${THREE.MathUtils.clamp((v.x * 0.5 + 0.5) * innerWidth, half, innerWidth - half)}px`; st.tag.style.top = `${(-v.y * 0.5 + 0.5) * innerHeight - 6}px`; }
   if (!$('controls').classList.contains('hidden')) {
     $('timeline').value = t; $('playBtn').textContent = clock.playing ? '❚❚' : '▶';
     $('lapLabel').textContent = t < meta.raceStart ? 'Formation' : `Lap ${leaderLap(t)} / ${meta.session.laps}`;
     if ((idleTimer -= dt) <= 0) $('controls').classList.add('idle');
   }
+  if (mode !== 'tv') seePast(-1);
+  { // Only the broadcast's own cameras have a long lens: the car they follow is sharp, the rest less so.
+    const shot = mode === 'tv' ? director.shot : null, at = shot && cars[shot.focus].position.distanceTo(camera.position), open = shot && !shot.board ? (shot.heli ? 0.02 : shot.pit ? 0.012 : 0.06) : 0;
+    longLens.set(open, at || 100); wire.value.set(open, at || 100);
+  }
+  surroundings.update(camera, world.flood.uNight.value, renderer.domElement.height); motion.dt = dt; lens.uniforms.uTime.value = performance.now() / 1000 % 100; lens.uniforms.uAspect.value = camera.aspect;
   if (quality === 'high') composer.render(dt); else renderer.render(scene, camera);
 }
 
@@ -637,7 +712,7 @@ function warm(roots = [scene]) {
 
 // Smooth comes before sharp. When something else is busy on the graphics card and frames start to run late, draw
 // the picture a little smaller (it is scaled up to the window) and go back to full size once there is room.
-const pace = { scale: 1, late: 0, early: 0, wait: 3 };
+const pace = { scale: 1, late: 0, early: 0, wait: 3 }; resize();
 function keepPace(ms) {
   if (quality !== 'high' || document.hidden || ms > 250) return;
   const dt = ms / 1000; if ((pace.wait -= dt) > 0) return;
@@ -651,13 +726,13 @@ let last = performance.now();
 renderer.setAnimationLoop(() => { const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); keepPace(now - last); last = now; step(dt); });
 
 // Test hook: the in-app browser pane doesn't run animation frames, so tests step time by hand.
-window.__replay = {
+window.__replay = { crew, surroundings, scenery, composer,
   advance(seconds, fps = 30) { for (let k = 0; k < Math.max(1, Math.round(seconds * fps)); k++) step(1 / fps); },
   state: () => ({ t: clock.t, mode, playing: clock.playing, tPass, stands: stands.map((s) => s.id) }),
   openStand: (id) => openStand(stands.find((s) => s.id === id)),
   sit: (id, row, s) => sit(stands.find((x) => x.id === id), row, s),
   start: (k) => document.querySelector(`[data-start="${k}"]`).click(),
-  setMode, clock, race, camera, cars, stands, audio, follow: (ci) => (follow = ci), passes: composer.passes, orbit, scene, renderer, tm, director, tvCams, sight, warm, pace,
+  setMode, clock, race, camera, cars, stands, audio, follow: (ci) => (follow = ci), passes: composer.passes, orbit, scene, renderer, tm, director, tvCams, sight, warm, pace, motion, lens, longLens, gtao, bloom,
 };
 
 $('loadbar').style.width = '100%';

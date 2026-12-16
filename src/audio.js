@@ -3,6 +3,7 @@
 // you. TV, onboard and chase views add the real TV commentary at the moments it called, team radio,
 // and an engine tone generated from the followed car's real RPM and throttle.
 import * as THREE from 'three';
+import { EngineSound, wheelGun } from './engine-sound.js';
 
 const PASSBYS = 8, PEAK_AT = 2.5; // pass-by clips are 5 s with the loudest point in the middle
 const AMBIENCE = { main: 'amb-main', north: 'amb-north', west: 'amb-west', south: 'amb-west', marina: 'amb-marina' };
@@ -19,13 +20,14 @@ export class RaceAudio {
     if (this.ctx) { this.ctx.resume(); return; }
     this.cues = cues;
     const ctx = (this.ctx = new AudioContext());
-    this.master = ctx.createGain(); this.master.gain.value = 0.9;
+    this.master = ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.9;
     const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -10; comp.ratio.value = 4;
-    this.master.connect(comp).connect(ctx.destination);
+    const limit = ctx.createDynamicsCompressor(); limit.threshold.value = -4; limit.ratio.value = 20; limit.knee.value = 2; limit.attack.value = 0.001; limit.release.value = 0.08; // twenty cars at once must not clip
+    this.master.connect(comp).connect(limit).connect(ctx.destination); this.end = limit;
     this.bus = { cars: this.gain(1), crowd: this.gain(0.8), tv: this.gain(1) };
     const names = [...Array.from({ length: PASSBYS }, (_, i) => `passby_${i + 1}`), 'crowd-roar', 'crowd-celebrate', ...new Set(Object.values(AMBIENCE)), ...cues.commentary.map((c) => c.file)];
     await Promise.all(names.map((n) => this.load(n, `${this.base}audio/${n}.m4a`)));
-    this.engine = this.makeEngine();
+    this.buffers.wheelgun = wheelGun(ctx); this.engine = new EngineSound(ctx, this.bus.cars);
   }
 
   gain(v) { const g = this.ctx.createGain(); g.gain.value = v; g.connect(this.master); return g; }
@@ -72,25 +74,6 @@ export class RaceAudio {
   }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.05); }
 
-  // Generated V6 hybrid tone: firing frequency = rpm / 20 (3 firings per revolution), with harmonics,
-  // a little grit, an intake noise layer and the turbo whine, filtered by throttle.
-  makeEngine() {
-    const ctx = this.ctx, out = ctx.createGain(); out.gain.value = 0; out.connect(this.bus.cars);
-    const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.Q.value = 0.8; filter.connect(out);
-    const shaper = ctx.createWaveShaper(); const curve = new Float32Array(1024);
-    for (let i = 0; i < 1024; i++) { const x = (i / 1023) * 2 - 1; curve[i] = Math.tanh(2.2 * x); }
-    shaper.curve = curve; shaper.connect(filter);
-    const oscs = [[1, 'sawtooth', 0.5], [2, 'square', 0.18], [3, 'sawtooth', 0.12], [0.5, 'triangle', 0.25]].map(([mult, type, level]) => {
-      const o = ctx.createOscillator(); o.type = type; const g = ctx.createGain(); g.gain.value = level; o.connect(g).connect(shaper); o.start(); return { o, mult };
-    });
-    const noise = ctx.createBufferSource(); const nb = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = nb.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    noise.buffer = nb; noise.loop = true; const ng = ctx.createGain(); ng.gain.value = 0.08; const nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.Q.value = 1.5;
-    noise.connect(nf).connect(ng).connect(filter); noise.start();
-    const turbo = ctx.createOscillator(); turbo.type = 'sine'; const tg = ctx.createGain(); tg.gain.value = 0; turbo.connect(tg).connect(out); turbo.start();
-    return { out, filter, oscs, nf, turbo, tg };
-  }
-
   update(dt, s) {
     if (!this.engine || this.ctx.state !== 'running') return; // still loading, or suspended
     const ctx = this.ctx, now = ctx.currentTime, L = ctx.listener;
@@ -103,15 +86,17 @@ export class RaceAudio {
 
     // Pass-bys: start each clip so its loudest moment lands on the car's closest approach to you.
     if (live) {
+      // Riding along, only a car that goes by at a different speed is a pass-by; your own never is.
+      const riding = s.heard && (s.heard.inside || s.mode === 'chase') ? s.cars[s.heard.ci].userData.vel : null;
       s.cars.forEach((car, ci) => {
-        if (t - this.lastPass[ci] < 4) return;
-        const v = car.userData.vel; if (!v || v.lengthSq() < 100) return;
+        if (t - this.lastPass[ci] < 4 || (riding && ci === s.heard.ci)) return;
+        const own = car.userData.vel, v = riding && own ? own.clone().sub(riding) : own; if (!v || v.lengthSq() < (riding ? 225 : 100)) return;
         const rel = car.position.clone().sub(cam.position), tc = -rel.dot(v) / v.lengthSq();
         if (tc < 0 || tc > PEAK_AT) return;
         const dmin = rel.clone().addScaledVector(v, tc).length();
         if (dmin > 90) return;
         this.lastPass[ci] = t;
-        const speed = v.length() * 3.6;
+        const speed = own.length() * 3.6;
         const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 30; p.rolloffFactor = 0.5;
         const voice = this.play(`passby_${1 + ((Math.random() * PASSBYS) | 0)}`, this.bus.cars, {
           gain: Math.min(1.3, 26 / (dmin + 8)) * Math.min(1, 0.35 + speed / 260), rate: Math.max(0.72, Math.min(1.08, speed / 270)), offset: PEAK_AT - tc, panner: p,
@@ -127,11 +112,11 @@ export class RaceAudio {
       this.amb?.g.gain.setTargetAtTime(0, now, 0.4); const old = this.amb; setTimeout(() => old?.src.stop(), 1500);
       this.amb = amb ? this.play(amb, this.bus.crowd, { gain: 0, loop: true, offset: Math.random() * 10 }) : null; this.ambName = amb;
     }
-    if (this.amb) this.amb.g.gain.setTargetAtTime(live ? (s.mode === 'seat' ? 0.55 : 0.18) : 0.05, now, 0.3);
+    if (this.amb) this.amb.g.gain.setTargetAtTime(live ? (s.mode === 'seat' ? 0.55 : s.heard?.inside ? 0.012 : s.mode === 'chase' ? 0.05 : 0.11) : 0.05, now, 0.3);
     if (live && !jumped) {
       for (const o of this.cues.overtakeSpots) if (prev < o.t && t >= o.t) {
         const d = o.pos.distanceTo(cam.position);
-        if (d < 500) this.play('crowd-roar', this.bus.crowd, { gain: Math.min(1, 160 / (d + 60)), offset: 0.5 });
+        if (d < 500) this.play('crowd-roar', this.bus.crowd, { gain: (s.heard?.inside ? 0.12 : 1) * Math.min(1, 160 / (d + 60)), offset: 0.5 });
       }
       if (prev < this.cues.finish && t >= this.cues.finish) this.play('crowd-celebrate', this.bus.crowd, { gain: 0.9 });
       if (prev < this.cues.lightsOut && t >= this.cues.lightsOut) this.play('crowd-roar', this.bus.crowd, { gain: 0.8 });
@@ -155,13 +140,25 @@ export class RaceAudio {
     }
     if (jumped) this.playedRadio = new Set([...this.playedRadio].filter((u) => this.meta.events.radio.find((r) => r.url === u)?.t < t));
 
-    // Generated engine for onboard / T-cam / chase; quiet in other views (pass-bys cover them).
-    const e = this.engine, ci = s.follow, inCar = live && (s.mode === 'onboard' || s.mode === 'tcam' || s.mode === 'chase');
-    const rpm = s.rpm(ci), thr = s.throttle(ci) / 100, f = Math.max(30, rpm / 20);
-    for (const { o, mult } of e.oscs) o.frequency.setTargetAtTime(f * mult, now, 0.03);
-    e.nf.frequency.setTargetAtTime(f * 4, now, 0.05);
-    e.filter.frequency.setTargetAtTime(600 + 5200 * thr, now, 0.05);
-    e.turbo.frequency.setTargetAtTime(2200 + rpm * 0.35, now, 0.1); e.tg.gain.setTargetAtTime(inCar ? 0.015 * thr : 0, now, 0.1);
-    e.out.gain.setTargetAtTime(inCar ? (s.mode === 'chase' ? 0.12 : 0.2) * (0.35 + 0.65 * thr) : 0, now, 0.05);
+    // The car the picture is about: heard from inside when you ride on it, from a trackside microphone otherwise.
+    const h = live ? s.heard : null;
+    if (h) {
+      const car = s.cars[h.ci], rel = car.position.clone().sub(cam.position), d = rel.length(), v = car.userData.vel, away = v ? rel.dot(v) / Math.max(1, d) : 0;
+      // TV mixes in the microphone nearest the car, so the sound falls off far less than the picture's distance says.
+      const mic = h.inside ? 0 : s.mode === 'chase' ? d : 8 + d * 0.3, near = [...(this.voices || [])].some((x) => x.car === car);
+      this.engine.update({
+        ...s.engine(h.ci), inside: h.inside, doppler: h.inside || s.mode === 'chase' ? 1 : 343 / (343 + THREE.MathUtils.clamp(away, -90, 90) * 0.6),
+        level: h.inside ? 0.55 : (h.far ? 0.22 : 0.6) * Math.min(1, 14 / (mic + 6)) * (near ? 0.5 : 1), air: h.inside ? 11000 : 18000 / (1 + mic / 45),
+      });
+    } else this.engine.silence();
+
+    // Wheel guns at a pit stop: four nuts off, four on.
+    if (live && !jumped) for (const st of s.stops || []) for (const [k, at] of [[0, st.t0 + 0.12], [1, st.t0 + 1.3]]) {
+      if (!(prev < at && t >= at)) continue; const o = st.frame?.o; if (!o || o.distanceTo(cam.position) > 70) continue;
+      for (let w = 0; w < 4; w++) {
+        const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.refDistance = 6; const q = o.clone().addScaledVector(st.frame.fwd, w < 2 ? 1.7 : -1.7).addScaledVector(st.frame.side, w % 2 ? 1 : -1); p.positionX.value = q.x; p.positionY.value = q.y + 0.4; p.positionZ.value = q.z;
+        setTimeout(() => this.play('wheelgun', this.bus.cars, { gain: 0.5, rate: 0.93 + 0.14 * Math.random() + 0.05 * k, panner: p }), 20 + 130 * Math.random());
+      }
+    }
   }
 }

@@ -89,7 +89,7 @@ export function buildSight(tm, solids, shell, heightAt, posts = []) {
   return { clear, canSee, veil };
 }
 
-export function createDirector({ tm, race, cars, cams, sight }) {
+export function createDirector({ tm, race, cars, cams, sight, onboardView, stops = [] }) {
   const L = tm.length, nS = Math.ceil(L / STEP), wrap = (s) => ((s % L) + L) % L;
   // What each camera can see of the track, every 10 m: planned once, so a shot can be chosen for how long it lasts.
   for (const c of cams) {
@@ -97,6 +97,8 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     for (let k = 0; k < nS; k++) { const p = tm.point(tm.stationIndex(k * STEP), 0); if (p.distanceTo(c.pos) < REACH && sight.canSee(c.pos, p)) { c.vis[k] = 1; c.veil[k] = Math.min(255, sight.veil(c.pos, p)); } }
   }
   const st = { cam: -1, focus: 0, age: 0, told: 99, dir: new THREE.Vector3(1, 0, 0), yaw: 0, blocked: 0, heli: false, board: false, boardAge: 0, check: 0, pair: 0, fov: 20, high: 62, highTo: 62, back: 115, side: 45, last: new THREE.Vector3(), heliPos: new THREE.Vector3(), retry: 0, sway: Math.random() * 100 };
+  // Pit stops are covered from a camera on the gantry over the lane, one every so often.
+  const pitShots = []; for (const s of [...stops].sort((a, b) => a.t0 - b.t0)) if (s.frame && s.t0 - 5 > (pitShots.at(-1)?.until ?? -1e9) + 25) pitShots.push({ ...s, from: s.t0 - 5, until: Math.min(s.t1, s.t0 + 9) + 1.5 });
   const aim = new THREE.Vector3(), tmp = new THREE.Vector3(), at = new THREE.Vector3(), from = new THREE.Vector3();
   const running = (t) => race.order(t).filter((ci) => !race.retired(ci, t));
 
@@ -143,6 +145,20 @@ export function createDirector({ tm, race, cars, cams, sight }) {
 
   function update(dt, t, camera, speed = 1) {
     let order = running(t); if (!order.length) order = race.order(t);
+    const stop = pitShots.find((s) => t >= s.from && t < s.until);
+    if (stop) {
+      const { o, fwd, side } = stop.frame, pos = cars[stop.ci].position;
+      if (st.pit !== stop) { st.pit = stop; st.focus = stop.ci; st.told = 0; st.age = 0; st.dir.set(0, 0, 0); } st.cam = -1; st.heli = st.board = false; st.age += dt; st.sway += dt;
+      st.last.copy(pos);
+      // Down the lane as the car comes in, then on the work, with the small drift of a camera on a remote head.
+      const along = tmp.subVectors(pos, o).dot(fwd); aim.copy(o).addScaledVector(fwd, THREE.MathUtils.clamp(along, -16, 2.5) * 0.8 + 0.4); aim.y += 0.6;
+      camera.position.copy(o).addScaledVector(fwd, 6.6).addScaledVector(side, -stop.towards * 4.7); camera.position.y += 3.5;
+      aim.x += Math.sin(st.sway * 0.9) * 0.05; aim.y += Math.sin(st.sway * 1.3) * 0.03;
+      camera.up.set(0, 1, 0); camera.lookAt(aim); const fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(2.9 / camera.position.distanceTo(aim))), 18, 44);
+      st.fov = st.age < dt * 1.5 ? fov : st.fov + (fov - st.fov) * (1 - Math.exp(-dt / 0.4)); if (Math.abs(camera.fov - st.fov) > 0.005) { camera.fov = st.fov; camera.updateProjectionMatrix(); }
+      return aim;
+    }
+    if (st.pit) { st.pit = null; st.cam = -1; st.heli = false; st.snap = true; st.told = 99; st.last.copy(cars[st.focus].position); }
     if (!order.includes(st.focus)) st.cam = -1;
     const jumped = cars[st.focus].position.distanceTo(st.last) > 60 + 120 * dt * speed;
     let cut = st.cam < 0 && !st.heli || jumped;
@@ -218,8 +234,8 @@ export function createDirector({ tm, race, cars, cams, sight }) {
       pos = st.heliPos.set(car.position.x - Math.cos(st.yaw) * st.back + Math.sin(st.yaw) * st.side, car.position.y + st.high, car.position.z + Math.sin(st.yaw) * st.back + Math.cos(st.yaw) * st.side);
     } else pos = cams[st.cam].pos;
     if (st.board) {
-      camera.position.copy(car.localToWorld(tmp.set(-0.05, 1.22, 0))); camera.up.set(0, 1, 0); camera.lookAt(aim.copy(car.localToWorld(tmp.set(30, 0.6, 0))));
-      if (camera.fov !== 70) { camera.fov = 70; camera.updateProjectionMatrix(); }
+      const v = onboardView(car, 'tcam'); camera.position.copy(v.pos); camera.up.set(0, 1, 0); camera.lookAt(aim.copy(v.target));
+      if (camera.fov !== v.fov) { camera.fov = v.fov; camera.updateProjectionMatrix(); }
       st.snap = false; return aim;
     }
     const dist = pos.distanceTo(aim), frame = st.heli ? 14 + st.pair * 4 : 8.5 + st.pair * Math.min(sep, 30) * 0.4;
@@ -238,5 +254,5 @@ export function createDirector({ tm, race, cars, cams, sight }) {
     if (Math.abs(camera.fov - st.fov) > 0.005) { camera.fov = st.fov; camera.updateProjectionMatrix(); }
     return aim;
   }
-  return { update, get focus() { return st.focus; }, get shot() { return { cam: st.cam, heli: st.heli, board: st.board, age: st.age, focus: st.focus }; }, cut() { st.cam = -1; st.heli = false; } };
+  return { update, get focus() { return st.focus; }, get shot() { return { cam: st.cam, heli: st.heli, board: st.board, pit: !!st.pit, age: st.age, focus: st.focus }; }, cut() { st.cam = -1; st.heli = false; } };
 }

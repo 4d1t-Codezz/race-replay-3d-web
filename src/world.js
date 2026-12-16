@@ -219,7 +219,7 @@ export function buildWorld(meta, quality, geo, base) {
 }
 
 // Floodlight falloff: at night only the circuit is lit. A mask texture (bright near the track and in
-// pools under each pole, dark further out) scales the final lighting of materials it is applied to.
+// pools under each pole, dark further out; street lamps in green, see surroundings.js) scales the final lighting of materials it is applied to.
 export function makeFloodMask(tm, poles) {
   const pad = 450, xs = [], zs = [];
   for (let i = 0; i < tm.n; i += 4) { xs.push(tm.x[i]); zs.push(-tm.y[i]); }
@@ -227,14 +227,14 @@ export function makeFloodMask(tm, poles) {
   const S = 2048, k = S / size, c = document.createElement('canvas'); c.width = c.height = S;
   const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
   g.globalCompositeOperation = 'lighter';
-  const blob = (x, z, r, a) => { const gr = g.createRadialGradient((x - minX) * k, (z - minZ) * k, 0, (x - minX) * k, (z - minZ) * k, r * k); gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect((x - minX - r) * k, (z - minZ - r) * k, 2 * r * k, 2 * r * k); };
+  const blob = (x, z, r, a) => { const gr = g.createRadialGradient((x - minX) * k, (z - minZ) * k, 0, (x - minX) * k, (z - minZ) * k, r * k); gr.addColorStop(0, `rgba(255,0,0,${a})`); gr.addColorStop(1, 'rgba(255,0,0,0)'); g.fillStyle = gr; g.fillRect((x - minX - r) * k, (z - minZ - r) * k, 2 * r * k, 2 * r * k); };
   for (let i = 0; i < tm.n; i += 6) blob(tm.x[i], -tm.y[i], 42, 0.16);
   for (const p of poles) blob(p.x, p.z, 30, 0.22);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace; tex.flipY = false; // canvas rows map to +z
   return { uFloodMask: { value: tex }, uFloodBox: { value: new THREE.Vector3(minX, minZ, size) }, uNight: { value: 0 } };
 }
 export function applyFloodMask(material, uniforms, floor = 0.04) {
-  const prev = material.onBeforeCompile;
+  const prev = material.onBeforeCompile, before = Object.hasOwn(material, 'customProgramCacheKey') ? material.customProgramCacheKey() : '';
   material.onBeforeCompile = (shader, r) => {
     prev?.(shader, r);
     Object.assign(shader.uniforms, uniforms);
@@ -248,11 +248,11 @@ export function applyFloodMask(material, uniforms, floor = 0.04) {
         vFloodXZ = (modelMatrix * floodW).xz;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vFloodXZ; uniform sampler2D uFloodMask; uniform vec3 uFloodBox; uniform float uNight;')
-      .replace('#include <opaque_fragment>', `float floodLit = clamp(texture2D(uFloodMask, (vFloodXZ - uFloodBox.xy) / uFloodBox.z).r * 1.6, ${floor.toFixed(3)}, 1.0);
-        outgoingLight *= mix(1.0, floodLit, uNight);
+      .replace('#include <opaque_fragment>', `vec2 floodMap = texture2D(uFloodMask, (vFloodXZ - uFloodBox.xy) / uFloodBox.z).rg; float floodLit = clamp(floodMap.r * 1.6, ${floor.toFixed(3)}, 1.0);
+        outgoingLight *= mix(vec3(1.0), max(vec3(floodLit), floodMap.g * vec3(1.0, 0.74, 0.46) * 0.95), uNight); // green: the street lamps, warmer than the floodlights
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => 'flood' + floor;
+  material.customProgramCacheKey = () => `flood${floor} ${before}`;
   return material;
 }
 

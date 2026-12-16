@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { addRearLights } from './cars.js';
+import { makeDriver } from './driver.js';
 
 const FILE_FOR_TEAM = {
   McLaren: 'mclaren', 'Red Bull Racing': 'redbull', Audi: 'audi', Mercedes: 'mercedes', Ferrari: 'ferrari',
@@ -15,6 +16,40 @@ const FILE_FOR_TEAM = {
 const REPAINT = { Alpine: { paint: '#1565c8', trim: '#ff6fb5' }, 'Racing Bulls': { paint: '#f3f4f6', trim: '#2246e6' } };
 const WHEEL = /wheel_hub|_wheel\b|sidewall|discs|tyre|tire|tread|\brim/i, NOT_WHEEL = /steer/i;
 const LOD_DISTANCE = 140;
+
+// The models' dark paint is close to pure black, where the real cars are navy, gunmetal or deep green once the
+// lamps are on them. This much colour (linear light) goes into the darkest parts of each team's paint.
+const DARK_PAINT = {
+  redbull: [0.008, 0.012, 0.072], williams: [0.006, 0.02, 0.11], mercedes: [0.016, 0.019, 0.021], aston: [0.004, 0.03, 0.026], cadillac: [0.017, 0.018, 0.02],
+  haas: [0.016, 0.016, 0.017], mclaren: [0.018, 0.018, 0.02], audi: [0.017, 0.018, 0.02], ferrari: [0.012, 0.004, 0.004],
+};
+const PAINTED = /paint|chasis|chassis/i, CARBON = /carbon|detail/i;
+function liveried(root, team) {
+  const seen = new Set();
+  root.traverse((o) => {
+    const m = o.material; if (!o.isMesh || seen.has(m)) return; seen.add(m);
+    const painted = PAINTED.test(m.name); if (!painted && !CARBON.test(m.name)) return;
+    deepen(m, painted ? DARK_PAINT[team] : [0.011, 0.012, 0.013]);
+    if (painted && m.isMeshPhysicalMaterial) { m.clearcoat = 0.7; m.clearcoatRoughness = 0.1; m.roughness = Math.max(m.roughness, 0.34); } // satin under lacquer: the lamps draw the shape of the car along it
+  });
+}
+function deepen(m, rgb) {
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uDeep = { value: new THREE.Vector3(...rgb) };
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uDeep;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb += uDeep * (1.0 - smoothstep(0.0, 0.09, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b) * 0.8)));');
+  };
+  m.customProgramCacheKey = () => 'deep';
+}
+
+// Where the driver sits: the back of the seat belts and the middle of the steering wheel.
+const BELTS = /cinture/i, STEERING = /steeringwheel|_sw\b|sw_handles/i;
+function findSeat(root) {
+  const belts = new THREE.Box3(), wheel = new THREE.Box3(), box = new THREE.Box3();
+  for (const m of root.children) { const n = m.material?.name || ''; if (!BELTS.test(n) && !STEERING.test(n)) continue; box.setFromBufferAttribute(m.geometry.attributes.position); (BELTS.test(n) ? belts : wheel).union(box); }
+  const x0 = belts.isEmpty() ? 0 : belts.min.x;
+  return { x0, wheel: wheel.isEmpty() ? { x: x0 + 0.68, y: 0.61 } : { x: (wheel.min.x + wheel.max.x) / 2, y: (wheel.min.y + wheel.max.y) / 2 } };
+}
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 
@@ -115,7 +150,8 @@ export async function loadCarModels(base, teams, onProgress) {
   let done = 0;
   await Promise.all(files.map(async (f) => {
     const [hi, lo] = await Promise.all([loader.loadAsync(`${base}cars/${f}.glb`), loader.loadAsync(`${base}cars/${f}-lod.glb`)]);
-    const t = templates[f] = { hi: splitWheels(flatten(hi.scene)), lo: flatten(lo.scene) };
+    const body = flatten(hi.scene), seat = findSeat(body), t = templates[f] = { hi: splitWheels(body), lo: flatten(lo.scene), seat };
+    liveried(t.hi, f); liveried(t.lo, f);
     t.shade = shadowShape(t.lo);
     for (const o of [t.hi, t.lo]) o.traverse((m) => { m.castShadow = false; }); // the simple shape casts for both
     onProgress?.(++done / files.length);
@@ -165,8 +201,9 @@ export function fitCar(car, driver, templates) {
     if (o.isMesh && /discs/i.test(o.material?.name || '')) o.material = discMat;
   });
   const lod = new THREE.LOD(); lod.addLevel(hi, 0); lod.addLevel(lo, LOD_DISTANCE);
-  car.clear(); car.add(lod, shadowCaster(t.shade));
+  const pilot = makeDriver(driver, t.seat);
+  car.clear(); car.add(lod, shadowCaster(t.shade), pilot);
   const box = new THREE.Box3().setFromObject(hi);
-  car.userData = { wheels, steer, discMat, model: true, rearLight: addRearLights(car, box.min.x + 0.06, 0.95) };
+  car.userData = { wheels, steer, discMat, model: true, seat: t.seat, pilot, rearLight: addRearLights(car, box.min.x + 0.06, 0.95) };
   return true;
 }

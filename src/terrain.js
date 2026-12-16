@@ -117,7 +117,8 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
   };
   for (const [key, mask, sat] of [['tNear', 'tWaterNear', world.sat.near], ['tFar', 'tWaterFar', world.sat.far]]) {
     const { m, o } = satTransform(sat); uniforms[key === 'tNear' ? 'uNearM' : 'uFarM'].value.copy(m); uniforms[key === 'tNear' ? 'uNearO' : 'uFarO'].value.copy(o);
-    const tex = loader.load(`${base}${sat.img}`, (t) => { uniforms[mask].value = waterMask(t.image); });
+    const near = key === 'tNear', tex = loader.load(`${base}${sat.img}`, (t) => { if (!near) uniforms[mask].value = waterMask(t.image); });
+    if (near) { const w = loader.load(`${base}geo/water-near.png`); w.anisotropy = 8; uniforms[mask].value = w; } // drawn up by scripts/surroundings.py
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16; uniforms[key].value = tex;
   }
   const grain = loader.load(`${base}tex/concrete_wall_008_nor.jpg`); grain.wrapS = grain.wrapT = THREE.RepeatWrapping; grain.anisotropy = 8; uniforms.tGrain.value = grain;
@@ -134,7 +135,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
         uniform sampler2D tNear, tFar, tWaterNear, tWaterFar, tCut, tGrain;
         uniform mat3 uNearM, uFarM; uniform vec2 uNearO, uFarO; uniform vec4 uCutBox; uniform float uTime, uDark, uBase;
         ${PAINT_GLSL}
-        float gWater, gRough; vec3 gBump, gSat;
+        float gWater, gRough, gQuay; vec3 gBump, gSat;
         float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(gHash(i), gHash(i + vec2(1, 0)), f.x), mix(gHash(i + vec2(0, 1)), gHash(i + vec2(1, 1)), f.x), f.y); }
@@ -146,6 +147,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
         vec2 in2 = smoothstep(vec2(0.0), vec2(0.02), uvN) * smoothstep(vec2(0.0), vec2(0.02), 1.0 - uvN); float inNear = in2.x * in2.y;
         vec3 sat = mix(texture2D(tFar, uvF).rgb, texture2D(tNear, uvN).rgb, inNear);
         gWater = smoothstep(0.35, 0.65, mix(texture2D(tWaterFar, uvF).r, texture2D(tWaterNear, uvN).r, inNear));
+        float shore = texture2D(tWaterNear, uvN).r * inNear; gQuay = smoothstep(0.06, 0.12, shore) * (1.0 - smoothstep(0.4, 0.5, shore));
         float viewD = length(vViewPosition), close = 1.0 - smoothstep(40.0, 320.0, viewD), tiny = 1.0 - smoothstep(14.0, 55.0, viewD), mid = 1.0 - smoothstep(300.0, 1500.0, viewD);
         // What the photo shows here: turf is greener than it is red, sand and paving are not.
         float lum = dot(sat, vec3(0.2126, 0.7152, 0.0722)), green = smoothstep(0.0, 0.035, sat.g - max(sat.r, sat.b) * 1.02), grey = 1.0 - smoothstep(0.04, 0.16, (max(sat.r, max(sat.g, sat.b)) - min(sat.r, min(sat.g, sat.b))) / max(lum, 0.02));
@@ -162,7 +164,13 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
           vec3 sand = mix(vec3(0.150, 0.126, 0.092), vec3(0.205, 0.176, 0.132), n1) * (0.78 + 0.44 * n2), stone = vec3(0.150, 0.146, 0.136) * (0.85 + 0.3 * n2);
           vec3 built = mix(sand, stone, smoothstep(0.3, 0.7, grey * smoothstep(0.1, 0.3, bl) + (n1 - 0.5) * 0.4)) * (0.8 + 0.5 * clamp(bl, 0.0, 0.8));
           float scrub = smoothstep(0.0, 0.03, broad.g - max(broad.r, broad.b) * 1.01) * smoothstep(0.25, 0.6, n1 * 0.6 + n2 * 0.5) * low;
-          built = mix(built, vec3(0.050, 0.066, 0.026) * (0.7 + 0.6 * n2), scrub * 0.85);
+          // The photo still says what each patch is made of, down to a road's width: tarmac, paving, sand or planting.
+          vec3 ph = mix(textureLod(tFar, uvF, 1.0).rgb, textureLod(tNear, uvN, 1.6).rgb, inNear); float pl = dot(ph, vec3(0.2126, 0.7152, 0.0722)), hi = max(ph.r, max(ph.g, ph.b)), chroma = (hi - min(ph.r, min(ph.g, ph.b))) / max(hi, 0.02);
+          float plant = smoothstep(0.0, 0.012, ph.g - max(ph.r, ph.b) * 1.03), dull = 1.0 - smoothstep(0.22, 0.5, chroma), dark = 1.0 - smoothstep(0.07, 0.2, pl);
+          vec3 tar = vec3(0.052, 0.052, 0.054) * (0.85 + 0.3 * n2), slabs = vec3(0.215, 0.205, 0.185) * (0.6 + 0.55 * clamp(pl * 1.6, 0.0, 1.0)) * (0.92 + 0.16 * n2);
+          vec3 real = mix(sand * (0.7 + 0.7 * clamp(pl * 1.5, 0.0, 1.0)), mix(slabs, tar, dark), dull); real = mix(real, mix(vec3(0.026, 0.044, 0.014), vec3(0.040, 0.066, 0.018), n1) * (0.6 + 0.8 * n2), plant);
+          float away = 1.0 - smoothstep(0.25, 0.6, texture2D(uFloodMask, (vFloodXZ - uFloodBox.xy) / uFloodBox.z).r) * inNear * 0.5; scrub = mix(scrub, plant, away);
+          built = mix(mix(built, vec3(0.050, 0.066, 0.026) * (0.7 + 0.6 * n2), scrub * 0.85), real, away); grey = mix(grey, dull * (1.0 - plant), away);
           sat = mix(sat, built, byTrack * 0.88); green = mix(green * (1.0 - byTrack), scrub, low); }
         // Grain the photo cannot resolve: clumps metres across, then grit, then blades of turf close up.
         float clump = gFbm(vGround * 0.11), grit = gFbm(vGround * 1.7), fine = 0.5 * gNoise(mat2(0.83, 0.56, -0.56, 0.83) * vGround * 7.3) + 0.5 * gNoise(mat2(0.36, -0.93, 0.93, 0.36) * vGround * 12.1), blades = gNoise(vec2(vGround.x * 23.0, vGround.y * 5.0) + clump * 4.0);
@@ -182,7 +190,7 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
         vec2 slope = vec2(gNoise(wv + vec2(e, 0.0) + vec2(uTime * 0.21, uTime * 0.13)) - r1, gNoise(wv + vec2(0.0, e) + vec2(uTime * 0.21, uTime * 0.13)) - r1) * 1.1
           + vec2(gNoise(wv * 6.1 + vec2(e, 0.0) + vec2(-uTime * 0.4, uTime * 0.31)) - r3, gNoise(wv * 6.1 + vec2(0.0, e) + vec2(-uTime * 0.4, uTime * 0.31)) - r3) * 0.5;
         vec3 sea = mix(vec3(0.004, 0.022, 0.03), sat * 0.55, 0.3) * (0.8 + 0.4 * r2);
-        gSat = sat;
+        gSat = sat; land = mix(land, vec3(0.27, 0.255, 0.225) * (0.8 + 0.4 * grit), gQuay); sea *= 1.0 - 0.6 * smoothstep(0.45, 0.5, shore) * (1.0 - smoothstep(0.6, 0.9, shore));
         vec2 gr2 = vec2(vGround.x * 0.8 - vGround.y * 0.6, vGround.x * 0.6 + vGround.y * 0.8);
         vec3 grainN = (texture2D(tGrain, vGround * 0.23).xyz + texture2D(tGrain, gr2 * 0.071 + 0.37).xyz - 1.0) * mix(0.4, 1.0, gFbm(vGround * 0.21)) * 0.75;
         gBump = mix(vec3(grainN.xy * 0.55 * close * (1.0 - 0.5 * green), 0.0), vec3(slope * (0.55 + 0.45 * mid), 0.0), gWater);
@@ -194,7 +202,21 @@ export function buildTerrain(tm, world, flood, base, applyFloodMask) {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize(normal + (viewMatrix * vec4(gBump.x, 0.0, -gBump.y, 0.0)).xyz);`)
       // Away from the floodlights the island is not black: street lights and lit roofs give a faint glow.
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gSat * gSat * uDark * 0.05 * (1.0 - gWater);');
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        totalEmissiveRadiance += gSat * gSat * uDark * 0.05 * (1.0 - gWater);
+        if (gWater > 0.5 && uDark > 0.02) {
+          // At night the water carries the lights on the far shore towards you in long broken streaks: follow the
+          // mirrored sight line out over the water and pick up how brightly lit the land is under it.
+          vec3 eye = normalize(vec3(vGround.x, uBase, -vGround.y) - cameraPosition); vec2 dir = normalize(vec2(eye.x, -eye.z) + 1e-5), across = vec2(-dir.y, dir.x);
+          float wob = (gNoise(vec2(dot(vGround, across) * 0.35, dot(vGround, dir) * 0.9 - uTime * 0.5)) - 0.5) + 0.6 * (gNoise(vGround * 1.9 + uTime * 0.6) - 0.5), fres = 0.04 + 0.96 * pow(1.0 - clamp(-eye.y, 0.0, 1.0), 5.0);
+          vec3 glow = vec3(0.0);
+          for (int k = 0; k < 7; k++) {
+            float far = 14.0 * pow(1.62, float(k)), high = far * max(-eye.y, 0.01); vec2 at = vGround + dir * far + across * wob * far * 0.12;
+            vec2 lit = texture2D(uFloodMask, (vec2(at.x, -at.y) - uFloodBox.xy) / uFloodBox.z).rg; float dry = 1.0 - texture2D(tWaterNear, (uNearM * vec3(at - uNearO, 1.0)).xy).r;
+            glow += (lit.r * lit.r * vec3(1.0, 0.95, 0.86) * 0.8 + lit.g * vec3(1.0, 0.66, 0.34) * 1.6 + 0.16 * vec3(1.0, 0.74, 0.48)) * dry * exp(-high / 14.0);
+          }
+          totalEmissiveRadiance += uDark * fres * glow * smoothstep(0.0, 0.6, wob + 0.25) * 6.0;
+        }`);
   };
   material.customProgramCacheKey = () => 'ground';
   applyFloodMask(material, flood, 0.22);

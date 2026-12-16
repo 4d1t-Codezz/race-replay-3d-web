@@ -246,7 +246,7 @@ export function buildTrackside(tm, meta, quality) {
   }
 
   // ---- Floodlight masts: a tapered pole and a wide rack of lamps, every 55 m on alternate sides ----
-  const poles = [];
+  const poles = [], props = []; // props: what stands between a camera and the road, for the broadcast to see past
   for (let s = 0, k = 0; s < tm.length; s += 55, k++) {
     const i = tm.stationIndex(s), side = k % 2 ? 1 : -1, name = side > 0 ? 'left' : 'right', ro = tm.runoff[name][i];
     if (tm.free[name][i] || (ro < 3 && !tm.byPit[name][i])) continue;
@@ -262,7 +262,7 @@ export function buildTrackside(tm, meta, quality) {
   const strip2 = (geos) => geos.map((g) => (g.index ? g.toNonIndexed() : g));
   const poleMesh = new THREE.InstancedMesh(mergeGeometries(strip2(rack)), steel, poles.length), headMesh = new THREE.InstancedMesh(mergeGeometries(strip2(lamps)), headMat, poles.length);
   poles.forEach(({ p, yaw }, k) => { dummy.position.copy(p); dummy.rotation.set(0, yaw, 0); dummy.updateMatrix(); poleMesh.setMatrixAt(k, dummy.matrix); headMesh.setMatrixAt(k, dummy.matrix); });
-  group.add(poleMesh, headMesh);
+  group.add(poleMesh, headMesh); poles.forEach(({ p }, k) => props.push({ x: p.x, z: p.z, r: 0.5, top: p.y + 26, meshes: [poleMesh, headMesh], k }));
 
   // ---- Gantries over the road ----
   const truss = std({ color: 0x2b2d30, metalness: 0.5, roughness: 0.5 });
@@ -301,7 +301,7 @@ export function buildTrackside(tm, meta, quality) {
     const hut = mergeGeometries(strip2([box(2.4, 1.1, 1.6, 0, 1.6, 2.2), box(2.8, 0.12, 2.2, 0, 3.7, 2.2), box(0.1, 2.2, 0.1, -1.15, 2.6, 1.45), box(0.1, 2.2, 0.1, 1.15, 2.6, 1.45), box(0.1, 2.2, 0.1, -1.15, 2.6, 2.95), box(0.1, 2.2, 0.1, 1.15, 2.6, 2.95), box(2.4, 1.1, 1.6, 0, 0.5, 2.2)])), panel = mergeGeometries([box(1.1, 1.1, 0.12, 2.6, 2.1, -0.02)]), at = [];
     for (let s = 95, k = 0; s < tm.length; s += 190, k++) for (const side of k % 2 ? [1, -1] : [-1, 1]) { const i = tm.stationIndex(s), name = side > 0 ? 'left' : 'right'; if (tm.free[name][i] || tm.open[name][i] || tm.byPit[name][i] || tm.runoff[name][i] < 2.2) continue; at.push([i, side, tm.runoff[name][i]]); break; }
     const a = new THREE.InstancedMesh(hut, std({ color: 0xd2cfc6, roughness: 0.8 }), at.length), b = new THREE.InstancedMesh(panel, panels, at.length);
-    at.forEach(([i, side, ro], k) => { dummy.position.copy(tm.point(i, side * (tm.hw[i] + ro))); dummy.rotation.set(0, outward(i, side), 0); dummy.updateMatrix(); a.setMatrixAt(k, dummy.matrix); b.setMatrixAt(k, dummy.matrix); });
+    at.forEach(([i, side, ro], k) => { dummy.position.copy(tm.point(i, side * (tm.hw[i] + ro))); dummy.rotation.set(0, outward(i, side), 0); dummy.updateMatrix(); a.setMatrixAt(k, dummy.matrix); b.setMatrixAt(k, dummy.matrix); const c = new THREE.Vector3(0.6, 0, 2.2).applyMatrix4(dummy.matrix); props.push({ x: c.x, z: c.z, r: 2, top: c.y + 4, meshes: [a, b], k }); });
     a.receiveShadow = true; group.add(a, b);
   }
 
@@ -351,7 +351,7 @@ export function buildTrackside(tm, meta, quality) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4)); g.setIndex(idx); g.computeVertexNormals();
     const marks = add(g, std({ color: 0x060606, vertexColors: true, transparent: true, depthWrite: false, roughness: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -2 })); marks.renderOrder = 2;
   }
-  return { group, poles: poles.map((x) => x.p), floodHeads: headMat, materials, stretches, screens };
+  return { group, poles: poles.map((x) => x.p), floodHeads: headMat, materials, stretches, screens, props, fenceMat };
 }
 
 // The starting grid: a white bracket ahead of each slot, where the cars line up.
